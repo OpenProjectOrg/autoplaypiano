@@ -47,6 +47,12 @@ export function App() {
   const countdownSec = pianoSettings.countdownSec;
   const isAudioMuted = pianoSettings.isAudioMuted;
   const [startIndex, setStartIndex] = useState<number>(0);
+  const [sectionRange, setSectionRange] = useState<{ start: number; end: number } | null>(null);
+  const [isLooped, setIsLooped] = useState<boolean>(false);
+
+  useEffect(() => {
+    setSectionRange(null);
+  }, [selectedSheet?.id]);
 
   const handleUpdatePianoSettings = (partial: Partial<PianoSettings>) => {
     const next = savePianoSettings(partial);
@@ -56,6 +62,15 @@ export function App() {
     }
     if (next.countdownSec !== undefined) {
       countdownSecRef.current = next.countdownSec;
+    }
+    if (next.transpose !== undefined) {
+      transposeRef.current = next.transpose;
+    }
+    if (next.isAudioMuted !== undefined) {
+      isAudioMutedRef.current = next.isAudioMuted;
+      if (!next.isAudioMuted) {
+        pianoSynth.preloadSamples();
+      }
     }
   };
 
@@ -90,11 +105,37 @@ export function App() {
   const countdownSecRef = useRef(countdownSec);
   countdownSecRef.current = countdownSec;
 
+  const transposeRef = useRef(pianoSettings.transpose);
+  transposeRef.current = pianoSettings.transpose;
+
+  const isAudioMutedRef = useRef(isAudioMuted);
+  isAudioMutedRef.current = isAudioMuted;
+
+  const sectionRangeRef = useRef(sectionRange);
+  sectionRangeRef.current = sectionRange;
+
+  const isLoopedRef = useRef(isLooped);
+  isLoopedRef.current = isLooped;
+
+  const triggerImperativeAudio = (noteDisplay: string, holdMs?: number) => {
+    if (isAudioMutedRef.current || !noteDisplay) return;
+    const durSec = Math.max(0.06, (holdMs ?? 450) / 1000);
+    if (noteDisplay.startsWith("[") && noteDisplay.endsWith("]")) {
+      pianoSynth.playChord(noteDisplay.slice(1, -1).split(""), durSec);
+    } else {
+      pianoSynth.playNote(noteDisplay, durSec);
+    }
+  };
+
   // Function refs to avoid stale closures in Tauri global listeners
   const handleStartPlaybackRef = useRef<(sheetToPlay?: PianoSheet, fromIndex?: number) => Promise<void>>(() => Promise.resolve());
   const handlePausePlaybackRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const handleResumePlaybackRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const handleStopPlaybackRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const browserPlaybackCancelRef = useRef<{ cancelled: boolean; paused: boolean }>({
+    cancelled: false,
+    paused: false,
+  });
 
   // Modals state
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -167,19 +208,23 @@ export function App() {
           }
         });
 
-        unlistenTick = await listen<{ current_index: number; total_events: number; note_display: string }>(
-          "playback-tick",
-          (event) => {
-            setPlaybackState((prev) => ({
-              ...prev,
-              isPlaying: true,
-              isCountdown: false,
-              currentIndex: event.payload.current_index,
-              totalEvents: event.payload.total_events,
-              currentNoteDisplay: event.payload.note_display,
-            }));
-          }
-        );
+        unlistenTick = await listen<{
+          current_index: number;
+          total_events: number;
+          note_display: string;
+          hold_ms?: number;
+        }>("playback-tick", (event) => {
+          triggerImperativeAudio(event.payload.note_display, event.payload.hold_ms);
+          setPlaybackState((prev) => ({
+            ...prev,
+            isPlaying: true,
+            isCountdown: false,
+            currentIndex: event.payload.current_index,
+            totalEvents: event.payload.total_events,
+            currentNoteDisplay: event.payload.note_display,
+            currentHoldMs: event.payload.hold_ms,
+          }));
+        });
 
         unlistenFinished = await listen<{ completed: boolean; message: string }>("playback-finished", (event) => {
           pianoSynth.stopAll();
@@ -266,15 +311,28 @@ export function App() {
     const target = sheetToPlay || selectedSheetRef.current || selectedSheet;
     if (!target) return;
 
+    const activeTranspose = transposeRef.current ?? pianoSettings.transpose ?? 0;
+
     // Parse sheet
     let parsed: SheetParseResult;
     try {
       parsed = await invoke<SheetParseResult>("parse_sheet", {
         rawContent: target.content,
         bpm: target.bpm,
+        midiTimingsMs: target.midiTimingsMs ?? null,
+        midiBaseBpm: target.midiBaseBpm ?? null,
+        transpose: activeTranspose,
+        midiHoldMs: target.midiHoldMs ?? null,
       });
     } catch {
-      parsed = parseSheetLocally(target.content, target.bpm);
+      parsed = parseSheetLocally(
+        target.content,
+        target.bpm,
+        target.midiTimingsMs,
+        target.midiBaseBpm,
+        activeTranspose,
+        target.midiHoldMs
+      );
     }
 
     if (!parsed || parsed.events.length === 0) {
@@ -282,9 +340,25 @@ export function App() {
       return;
     }
 
-    const actualStartIdx = fromIndex !== undefined ? fromIndex : (startIndexRef.current !== undefined ? startIndexRef.current : startIndex);
+    const activeSection = sectionRangeRef.current;
+    const rangeEnd = activeSection
+      ? Math.min(activeSection.end, parsed.events.length - 1)
+      : parsed.events.length - 1;
+    const rawStartIdx =
+      fromIndex !== undefined
+        ? fromIndex
+        : activeSection
+        ? activeSection.start
+        : startIndexRef.current !== undefined
+        ? startIndexRef.current
+        : startIndex;
+    const actualStartIdx = Math.min(Math.max(0, rawStartIdx), rangeEnd);
     const currentCountdown = countdownSecRef.current !== undefined ? countdownSecRef.current : countdownSec;
     const currentSpeed = speedMultiplierRef.current !== undefined ? speedMultiplierRef.current : speedMultiplier;
+
+    if (!isAudioMutedRef.current) {
+      pianoSynth.resumeAudio();
+    }
 
     setPlaybackState({
       isPlaying: false,
@@ -304,27 +378,114 @@ export function App() {
         countdownSec: currentCountdown,
         speedMultiplier: currentSpeed,
         startIndex: actualStartIdx,
+        endIndex: rangeEnd,
+        looped: isLoopedRef.current,
       });
     } catch (err: unknown) {
-      console.error("Start playback error:", err);
-      // Browser fallback simulation
-      if (currentCountdown > 0) {
-        let sec = currentCountdown;
-        const timer = setInterval(() => {
-          sec--;
-          if (sec <= 0) {
-            clearInterval(timer);
-            setPlaybackState((prev) => ({ ...prev, isCountdown: false, isPlaying: true }));
-          } else {
-            setPlaybackState((prev) => ({ ...prev, countdownSec: sec }));
-          }
-        }, 1000);
+      if (isDesktopApp) {
+        console.error("Start playback error:", err);
+        return;
       }
+
+      // Web Preview fallback with imperative audio & exact performance.now() deadline scheduling
+      browserPlaybackCancelRef.current.cancelled = true;
+      const session = { cancelled: false, paused: false };
+      browserPlaybackCancelRef.current = session;
+
+      const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+      (async () => {
+        for (let sec = currentCountdown; sec >= 1; sec--) {
+          if (session.cancelled) return;
+          setPlaybackState((prev) => ({
+            ...prev,
+            isCountdown: true,
+            isPlaying: false,
+            countdownSec: sec,
+          }));
+          await sleepMs(1000);
+        }
+        if (session.cancelled) return;
+
+        setPlaybackState((prev) => ({
+          ...prev,
+          isCountdown: false,
+          isPlaying: true,
+          isPaused: false,
+          countdownSec: 0,
+        }));
+
+        const offsetsMs: number[] = [];
+        let cumMs = 0;
+        for (let k = 0; k < parsed.events.length; k++) {
+          offsetsMs.push(cumMs);
+          cumMs += parsed.events[k].delay_after_ms;
+        }
+        offsetsMs.push(cumMs);
+
+        let idx = actualStartIdx;
+        let passOrigin = performance.now() - offsetsMs[idx] / currentSpeed;
+        while (idx <= rangeEnd && idx < parsed.events.length && !session.cancelled) {
+          if (session.paused) {
+            await sleepMs(20);
+            passOrigin = performance.now() - offsetsMs[idx] / currentSpeed;
+            continue;
+          }
+
+          const ev = parsed.events[idx];
+          const scaledHoldMs =
+            ev.hold_ms != null ? Math.max(40, Math.round(ev.hold_ms / currentSpeed)) : undefined;
+          triggerImperativeAudio(ev.display, scaledHoldMs);
+          setPlaybackState((prev) => ({
+            ...prev,
+            isPlaying: true,
+            isCountdown: false,
+            currentIndex: idx,
+            totalEvents: parsed.events.length,
+            currentNoteDisplay: ev.display,
+            currentHoldMs: scaledHoldMs,
+          }));
+
+          const nextOffsetMs =
+            idx < rangeEnd && idx + 1 < parsed.events.length
+              ? offsetsMs[idx + 1]
+              : offsetsMs[idx] + ev.delay_after_ms;
+          let nextDeadline = passOrigin + nextOffsetMs / currentSpeed;
+          const now = performance.now();
+          if (nextDeadline + 50 < now) {
+            passOrigin += now - nextDeadline;
+            nextDeadline = now;
+          }
+
+          const waitMs = Math.max(0, nextDeadline - now);
+          if (waitMs > 0) {
+            await sleepMs(waitMs);
+          }
+          idx++;
+          if (idx > rangeEnd && isLoopedRef.current && !session.cancelled) {
+            idx = actualStartIdx;
+            passOrigin = nextDeadline - offsetsMs[idx] / currentSpeed;
+          }
+        }
+
+        if (!session.cancelled) {
+          pianoSynth.stopAll();
+          setPlaybackState((prev) => ({
+            ...prev,
+            isPlaying: false,
+            isPaused: false,
+            isCountdown: false,
+            countdownSec: 0,
+            statusMessage: "Selesai memainkan lagu!",
+          }));
+        }
+      })();
     }
   };
 
   // Pause Playback
   const handlePausePlayback = async () => {
+    browserPlaybackCancelRef.current.paused = true;
     pianoSynth.stopAll();
     try {
       await invoke("pause_playback");
@@ -340,6 +501,7 @@ export function App() {
 
   // Resume Playback
   const handleResumePlayback = async () => {
+    browserPlaybackCancelRef.current.paused = false;
     pianoSynth.resumeAudio();
     try {
       await invoke("resume_playback");
@@ -381,6 +543,8 @@ export function App() {
 
   // Stop Playback
   const handleStopPlayback = async () => {
+    browserPlaybackCancelRef.current.cancelled = true;
+    browserPlaybackCancelRef.current.paused = false;
     pianoSynth.stopAll();
     try {
       await invoke("stop_playback");
@@ -634,6 +798,10 @@ export function App() {
                 onToggleAudioMute={() => handleUpdatePianoSettings({ isAudioMuted: !pianoSettings.isAudioMuted })}
                 pianoSettings={pianoSettings}
                 onUpdatePianoSettings={handleUpdatePianoSettings}
+                sectionRange={sectionRange}
+                onChangeSectionRange={setSectionRange}
+                isLooped={isLooped}
+                onToggleLoop={() => setIsLooped((v) => !v)}
               />
             ) : (
               <Box p="xl" style={{ display: "flex", justifyContent: "center", alignItems: "center", minHeight: 460 }}>
@@ -692,6 +860,22 @@ export function App() {
               onNavigateUpload={() => setCurrentView("upload")}
               onOpenSync={() => setIsSyncOpen(true)}
               onBulkImportSheets={handleBulkImportSheets}
+              onSaveMidiSheet={async (sheetData, playImmediately) => {
+                const currentUser = userRef.current || user;
+                if (!currentUser) {
+                  setIsAuthOpen(true);
+                  return;
+                }
+                const saved = await saveCustomSheet(sheetData, currentUser.id);
+                setCustomSheets((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
+                setSelectedSheet(saved);
+                selectedSheetRef.current = saved;
+                setStartIndex(0);
+                if (playImmediately) {
+                  setCurrentView("player");
+                  handleStartPlayback(saved, 0);
+                }
+              }}
             />
           ) : currentView === "upload" ? (
             <SheetUploader

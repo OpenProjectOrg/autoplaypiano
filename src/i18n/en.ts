@@ -107,7 +107,7 @@ export const en = {
     featuredBadge: "FEATURED SONG",
     featuredDefaultDesc: "Equipped with precision keyboard notation and automatic timing.",
     exportCollection: "Export Collection (.json)",
-    importCollection: "Import Collection (.json / .txt)",
+    importCollection: "Import (.json / .txt / .mid)",
     downloadTxt: "Download Sheet (.txt)",
   },
 
@@ -131,10 +131,34 @@ export const en = {
   exportImport: {
     exportSingleTxt: "Download File (.txt)",
     exportCollectionJson: "Export Collection (.json)",
-    importButton: "Import Sheets (.txt / .json)",
+    importButton: "Import Sheets (.txt / .json / .mid)",
     importSuccessMsg: "Successfully imported {count} sheets to your collection!",
     importErrorTitle: "Failed to Import Sheets",
     communityShareTip: "Freely share these sheet files with Roblox communities and friends.",
+  },
+
+  // MIDI Import Modal
+  midiImport: {
+    modalTitle: "Import MIDI File (.mid)",
+    modalSubtitle: "Duration, sheet notation, and rhythm/speed are extracted automatically from MIDI",
+    autoDetectedBadge: "Exact MIDI Rhythm Active",
+    titleLabel: "Song Name *",
+    titlePlaceholder: "Enter song name...",
+    levelLabel: "Difficulty Level *",
+    artistLabel: "Artist / Arranger (Optional)",
+    suggestedLevelHint: "Auto-suggested level: {level}",
+    autoDuration: "Auto Duration",
+    autoTempo: "Rhythm / Speed",
+    autoNotes: "Notes & Chords",
+    sheetPreview: "Virtual Piano Sheet Preview (Auto)",
+    tracksLabel: "Select MIDI Tracks ({count} tracks found)",
+    arrangementLabel: "Arrangement Mode",
+    modeFull: "Full",
+    modeBalanced: "Balanced (Max 2)",
+    modeMelody: "Melody (Easy)",
+    saveOnly: "Save to Library",
+    saveAndPlay: "Save & Play",
+    uploaderMidiNotice: "MIDI \"{name}\" loaded! Duration ({duration}), native MuseScore rhythm, and notation are ready. Just fill/confirm Song Name and Level.",
   },
 
   // Uploader

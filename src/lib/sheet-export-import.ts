@@ -39,6 +39,13 @@ export function exportLibraryAsJson(sheets: PianoSheet[], fileName = "autopiano-
       content: s.content || "",
       description: s.description || "",
       tags: s.tags || ["Community"],
+      ...(s.midiTimingsMs && s.midiTimingsMs.length > 0
+        ? {
+            midiTimingsMs: s.midiTimingsMs,
+            midiHoldMs: s.midiHoldMs,
+            midiBaseBpm: s.midiBaseBpm || s.bpm || 120,
+          }
+        : {}),
     })),
   };
 
@@ -102,6 +109,18 @@ export function parseImportedFileContent(
               : "Normal";
 
           if (content) {
+            const rawTimings = Array.isArray(obj.midiTimingsMs)
+              ? (obj.midiTimingsMs as unknown[])
+                  .map((n) => Number(n))
+                  .filter((n) => Number.isFinite(n) && n > 0)
+              : undefined;
+            const rawHolds = Array.isArray(obj.midiHoldMs)
+              ? (obj.midiHoldMs as unknown[])
+                  .map((n) => Number(n))
+                  .filter((n) => Number.isFinite(n) && n > 0)
+              : undefined;
+            const rawBaseBpm = Number(obj.midiBaseBpm);
+
             validSheets.push({
               title,
               artist,
@@ -111,6 +130,15 @@ export function parseImportedFileContent(
               isPremium: false,
               description: String(obj.description || `Diimpor dari ${fileName}`),
               tags: Array.isArray(obj.tags) ? (obj.tags as string[]) : ["Imported"],
+              ...(rawTimings && rawTimings.length > 0
+                ? {
+                    midiTimingsMs: rawTimings,
+                    ...(rawHolds && rawHolds.length === rawTimings.length
+                      ? { midiHoldMs: rawHolds }
+                      : {}),
+                    midiBaseBpm: Number.isFinite(rawBaseBpm) && rawBaseBpm > 0 ? rawBaseBpm : bpm,
+                  }
+                : {}),
             });
           }
         }

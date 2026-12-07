@@ -11,6 +11,9 @@ export interface PianoSheet {
   authorId?: string;
   description?: string;
   tags?: string[];
+  midiTimingsMs?: number[];
+  midiHoldMs?: number[];
+  midiBaseBpm?: number;
 }
 
 export interface NoteEvent {
@@ -18,6 +21,7 @@ export interface NoteEvent {
   keys: string[];
   is_chord: boolean;
   delay_after_ms: number;
+  hold_ms?: number;
   line_number?: number;
 }
 
@@ -51,6 +55,7 @@ export interface PlaybackState {
   currentIndex: number;
   totalEvents: number;
   currentNoteDisplay: string;
+  currentHoldMs?: number;
   startIndex: number;
   startLine: number;
   statusMessage?: string;

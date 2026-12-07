@@ -96,7 +96,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                 {selectedSheet.title}
               </Text>
               <Text size="10px" c="dimmed" truncate>
-                {selectedSheet.artist} • {selectedSheet.bpm} BPM • {selectedSheet.difficulty}
+                {selectedSheet.artist} • {selectedSheet.midiTimingsMs?.length ? "Irama MIDI" : `${selectedSheet.bpm} BPM`} • {selectedSheet.difficulty}
               </Text>
             </>
           ) : (
@@ -188,7 +188,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
             {playbackState.isPlaying
               ? `${percent}%`
               : selectedSheet
-              ? `${selectedSheet.bpm} BPM`
+              ? selectedSheet.midiTimingsMs?.length
+                ? "MIDI Asli"
+                : `${selectedSheet.bpm} BPM`
               : "0%"}
           </Text>
         </Group>

@@ -3,6 +3,8 @@ import { Search, Play, Eye, Music2, Sparkles, Plus, Globe, Pencil, Download, Upl
 import { PianoSheet, Difficulty, UserProfile } from "../lib/types";
 import { useTranslation } from "../i18n";
 import { exportSheetAsTxt, exportLibraryAsJson, parseImportedFileContent } from "../lib/sheet-export-import";
+import { parseMidiDocument, ParsedMidiDocument } from "../lib/midi-parser";
+import { MidiImportModal } from "./MidiImportModal";
 import {
   Box,
   SimpleGrid,
@@ -33,6 +35,7 @@ interface SongLibraryProps {
   onNavigateUpload?: () => void;
   onOpenSync?: () => void;
   onBulkImportSheets?: (sheets: Omit<PianoSheet, "id">[]) => Promise<void>;
+  onSaveMidiSheet?: (sheet: Omit<PianoSheet, "id">, playImmediately: boolean) => Promise<void>;
 }
 
 export const SongLibrary: React.FC<SongLibraryProps> = ({
@@ -46,16 +49,35 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
   onNavigateUpload,
   onOpenSync,
   onBulkImportSheets,
+  onSaveMidiSheet,
 }) => {
   const { t } = useTranslation();
   const [searchTerm, setSearchTerm] = useState("");
   const [difficultyFilter, setDifficultyFilter] = useState<string>("all");
   const [importNotice, setImportNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [pendingMidi, setPendingMidi] = useState<{ doc: ParsedMidiDocument; fileName: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith(".mid") || lowerName.endsWith(".midi")) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const doc = parseMidiDocument(buffer);
+        setPendingMidi({ doc, fileName: file.name });
+      } catch (err) {
+        setImportNotice({
+          type: "error",
+          text: err instanceof Error ? err.message : `Gagal memproses MIDI "${file.name}"`,
+        });
+      } finally {
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      }
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = async (event) => {
@@ -223,7 +245,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
                 {featuredSheet.difficulty}
               </Badge>
               <Badge color="gray" variant="outline" size="sm">
-                {featuredSheet.bpm} BPM
+                {featuredSheet.midiTimingsMs?.length ? "MIDI Asli" : `${featuredSheet.bpm} BPM`}
               </Badge>
             </Group>
           </Group>
@@ -244,7 +266,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
         <input
           type="file"
           ref={fileInputRef}
-          accept=".json,.txt"
+          accept=".json,.txt,.mid,.midi"
           style={{ display: "none" }}
           onChange={handleFileImport}
         />
@@ -362,7 +384,7 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
 
                 <Group gap="xs" mb="md">
                   <Badge variant="outline" color="gray" size="xs">
-                    {sheet.bpm} BPM
+                    {sheet.midiTimingsMs?.length ? "MIDI Asli" : `${sheet.bpm} BPM`}
                   </Badge>
                   {sheet.tags && sheet.tags[0] && (
                     <Badge variant="light" color="gray" size="xs">
@@ -433,6 +455,24 @@ export const SongLibrary: React.FC<SongLibraryProps> = ({
           );
         })}
       </SimpleGrid>
+
+      <MidiImportModal
+        opened={Boolean(pendingMidi)}
+        onClose={() => setPendingMidi(null)}
+        midiDoc={pendingMidi?.doc ?? null}
+        fileName={pendingMidi?.fileName ?? ""}
+        onSave={async (sheetData, playImmediately) => {
+          if (onSaveMidiSheet) {
+            await onSaveMidiSheet(sheetData, playImmediately);
+          } else if (onBulkImportSheets) {
+            await onBulkImportSheets([sheetData]);
+          }
+          setImportNotice({
+            type: "success",
+            text: t("exportImport.importSuccessMsg", { count: 1 }),
+          });
+        }}
+      />
     </Box>
   );
 };

@@ -24,6 +24,7 @@ import {
   PianoSoundPreset,
   VIRTUAL_PIANO_KEY_DATA,
 } from "../lib/piano-synth";
+import { transposePianoChar } from "../lib/sheets-parser";
 import { PianoSettings } from "../lib/piano-settings";
 
 interface VirtualPianoKeyboardProps {
@@ -35,53 +36,53 @@ interface VirtualPianoKeyboardProps {
   onUpdatePianoSettings: (partial: Partial<PianoSettings>) => void;
 }
 
-// 36 White keys in order
+// 36 White keys in order (C2 to C7, standard Virtual Piano / RecursiveArts / Play Piano range)
 const WHITE_KEYS_SEQUENCE = [
-  // Octave 3
-  { char: "1", note: "C3", baseIndex: 0, hasBlackRight: true, blackChar: "!", blackNote: "C#3" },
-  { char: "2", note: "D3", baseIndex: 1, hasBlackRight: true, blackChar: "@", blackNote: "D#3" },
-  { char: "3", note: "E3", baseIndex: 2, hasBlackRight: false },
-  { char: "4", note: "F3", baseIndex: 3, hasBlackRight: true, blackChar: "$", blackNote: "F#3" },
-  { char: "5", note: "G3", baseIndex: 4, hasBlackRight: true, blackChar: "%", blackNote: "G#3" },
-  { char: "6", note: "A3", baseIndex: 5, hasBlackRight: true, blackChar: "^", blackNote: "A#3" },
-  { char: "7", note: "B3", baseIndex: 6, hasBlackRight: false },
+  // Octave 2
+  { char: "1", note: "C2", baseIndex: 0, hasBlackRight: true, blackChar: "!", blackNote: "C#2" },
+  { char: "2", note: "D2", baseIndex: 1, hasBlackRight: true, blackChar: "@", blackNote: "D#2" },
+  { char: "3", note: "E2", baseIndex: 2, hasBlackRight: false },
+  { char: "4", note: "F2", baseIndex: 3, hasBlackRight: true, blackChar: "$", blackNote: "F#2" },
+  { char: "5", note: "G2", baseIndex: 4, hasBlackRight: true, blackChar: "%", blackNote: "G#2" },
+  { char: "6", note: "A2", baseIndex: 5, hasBlackRight: true, blackChar: "^", blackNote: "A#2" },
+  { char: "7", note: "B2", baseIndex: 6, hasBlackRight: false },
 
-  // Octave 4
-  { char: "8", note: "C4", baseIndex: 7, hasBlackRight: true, blackChar: "*", blackNote: "C#4" },
-  { char: "9", note: "D4", baseIndex: 8, hasBlackRight: true, blackChar: "(", blackNote: "D#4" },
-  { char: "0", note: "E4", baseIndex: 9, hasBlackRight: false },
-  { char: "q", note: "F4", baseIndex: 10, hasBlackRight: true, blackChar: "Q", blackNote: "F#4" },
-  { char: "w", note: "G4", baseIndex: 11, hasBlackRight: true, blackChar: "W", blackNote: "G#4" },
-  { char: "e", note: "A4", baseIndex: 12, hasBlackRight: true, blackChar: "E", blackNote: "A#4" },
-  { char: "r", note: "B4", baseIndex: 13, hasBlackRight: false },
+  // Octave 3
+  { char: "8", note: "C3", baseIndex: 7, hasBlackRight: true, blackChar: "*", blackNote: "C#3" },
+  { char: "9", note: "D3", baseIndex: 8, hasBlackRight: true, blackChar: "(", blackNote: "D#3" },
+  { char: "0", note: "E3", baseIndex: 9, hasBlackRight: false },
+  { char: "q", note: "F3", baseIndex: 10, hasBlackRight: true, blackChar: "Q", blackNote: "F#3" },
+  { char: "w", note: "G3", baseIndex: 11, hasBlackRight: true, blackChar: "W", blackNote: "G#3" },
+  { char: "e", note: "A3", baseIndex: 12, hasBlackRight: true, blackChar: "E", blackNote: "A#3" },
+  { char: "r", note: "B3", baseIndex: 13, hasBlackRight: false },
+
+  // Octave 4 (Middle C = 't')
+  { char: "t", note: "C4", baseIndex: 14, hasBlackRight: true, blackChar: "T", blackNote: "C#4" },
+  { char: "y", note: "D4", baseIndex: 15, hasBlackRight: true, blackChar: "Y", blackNote: "D#4" },
+  { char: "u", note: "E4", baseIndex: 16, hasBlackRight: false },
+  { char: "i", note: "F4", baseIndex: 17, hasBlackRight: true, blackChar: "I", blackNote: "F#4" },
+  { char: "o", note: "G4", baseIndex: 18, hasBlackRight: true, blackChar: "O", blackNote: "G#4" },
+  { char: "p", note: "A4", baseIndex: 19, hasBlackRight: true, blackChar: "P", blackNote: "A#4" },
+  { char: "a", note: "B4", baseIndex: 20, hasBlackRight: false },
 
   // Octave 5
-  { char: "t", note: "C5", baseIndex: 14, hasBlackRight: true, blackChar: "T", blackNote: "C#5" },
-  { char: "y", note: "D5", baseIndex: 15, hasBlackRight: true, blackChar: "Y", blackNote: "D#5" },
-  { char: "u", note: "E5", baseIndex: 16, hasBlackRight: false },
-  { char: "i", note: "F5", baseIndex: 17, hasBlackRight: true, blackChar: "I", blackNote: "F#5" },
-  { char: "o", note: "G5", baseIndex: 18, hasBlackRight: true, blackChar: "O", blackNote: "G#5" },
-  { char: "p", note: "A5", baseIndex: 19, hasBlackRight: true, blackChar: "P", blackNote: "A#5" },
-  { char: "a", note: "B5", baseIndex: 20, hasBlackRight: false },
+  { char: "s", note: "C5", baseIndex: 21, hasBlackRight: true, blackChar: "S", blackNote: "C#5" },
+  { char: "d", note: "D5", baseIndex: 22, hasBlackRight: true, blackChar: "D", blackNote: "D#5" },
+  { char: "f", note: "E5", baseIndex: 23, hasBlackRight: false },
+  { char: "g", note: "F5", baseIndex: 24, hasBlackRight: true, blackChar: "G", blackNote: "F#5" },
+  { char: "h", note: "G5", baseIndex: 25, hasBlackRight: true, blackChar: "H", blackNote: "G#5" },
+  { char: "j", note: "A5", baseIndex: 26, hasBlackRight: true, blackChar: "J", blackNote: "A#5" },
+  { char: "k", note: "B5", baseIndex: 27, hasBlackRight: false },
 
-  // Octave 6
-  { char: "s", note: "C6", baseIndex: 21, hasBlackRight: true, blackChar: "S", blackNote: "C#6" },
-  { char: "d", note: "D6", baseIndex: 22, hasBlackRight: true, blackChar: "D", blackNote: "D#6" },
-  { char: "f", note: "E6", baseIndex: 23, hasBlackRight: false },
-  { char: "g", note: "F6", baseIndex: 24, hasBlackRight: true, blackChar: "G", blackNote: "F#6" },
-  { char: "h", note: "G6", baseIndex: 25, hasBlackRight: true, blackChar: "H", blackNote: "G#6" },
-  { char: "j", note: "A6", baseIndex: 26, hasBlackRight: true, blackChar: "J", blackNote: "A#6" },
-  { char: "k", note: "B6", baseIndex: 27, hasBlackRight: false },
-
-  // Octave 7 & C8
-  { char: "l", note: "C7", baseIndex: 28, hasBlackRight: true, blackChar: "L", blackNote: "C#7" },
-  { char: "z", note: "D7", baseIndex: 29, hasBlackRight: true, blackChar: "Z", blackNote: "D#7" },
-  { char: "x", note: "E7", baseIndex: 30, hasBlackRight: false },
-  { char: "c", note: "F7", baseIndex: 31, hasBlackRight: true, blackChar: "C", blackNote: "F#7" },
-  { char: "v", note: "G7", baseIndex: 32, hasBlackRight: true, blackChar: "V", blackNote: "G#7" },
-  { char: "b", note: "A7", baseIndex: 33, hasBlackRight: true, blackChar: "B", blackNote: "A#7" },
-  { char: "n", note: "B7", baseIndex: 34, hasBlackRight: false },
-  { char: "m", note: "C8", baseIndex: 35, hasBlackRight: false },
+  // Octave 6 & C7
+  { char: "l", note: "C6", baseIndex: 28, hasBlackRight: true, blackChar: "L", blackNote: "C#6" },
+  { char: "z", note: "D6", baseIndex: 29, hasBlackRight: true, blackChar: "Z", blackNote: "D#6" },
+  { char: "x", note: "E6", baseIndex: 30, hasBlackRight: false },
+  { char: "c", note: "F6", baseIndex: 31, hasBlackRight: true, blackChar: "C", blackNote: "F#6" },
+  { char: "v", note: "G6", baseIndex: 32, hasBlackRight: true, blackChar: "V", blackNote: "G#6" },
+  { char: "b", note: "A6", baseIndex: 33, hasBlackRight: true, blackChar: "B", blackNote: "A#6" },
+  { char: "n", note: "B6", baseIndex: 34, hasBlackRight: false },
+  { char: "m", note: "C7", baseIndex: 35, hasBlackRight: false },
 ];
 
 interface WhiteKeyProps {
@@ -247,7 +248,7 @@ export const VirtualPianoKeyboard: React.FC<VirtualPianoKeyboardProps> = ({
   }, [transpose]);
 
   useEffect(() => {
-    pianoSynth.sustain = sustain;
+    pianoSynth.setSustain(sustain);
   }, [sustain]);
 
   useEffect(() => {
@@ -307,18 +308,22 @@ export const VirtualPianoKeyboard: React.FC<VirtualPianoKeyboardProps> = ({
     const clean = activeNoteDisplay.replace(/[\[\]\s]/g, "");
     if (!clean) return;
 
-    const keyChars = clean.split("");
+    const rawChars = clean.split("");
+    const keyChars =
+      transpose !== 0
+        ? rawChars.map((ch) => transposePianoChar(ch, transpose))
+        : rawChars;
     const newActiveSet = new Set(keyChars);
     setActiveKeys(newActiveSet);
 
-    const firstChar = keyChars[0];
-    const info = pianoSynth.getNoteInfo(firstChar);
+    const firstRawChar = rawChars[0];
+    const info = pianoSynth.getNoteInfo(firstRawChar);
     if (keyChars.length > 1) {
       setLcdDisplay(`CHORD (${keyChars.length})`);
-      setLcdSub(`${info.scientificNote} + [${clean}]`);
+      setLcdSub(`${info.scientificNote} + [${keyChars.join("")}]`);
     } else {
       setLcdDisplay(info.scientificNote);
-      setLcdSub(`${Math.round(info.transposedFreq)} Hz • KEY [${firstChar}]`);
+      setLcdSub(`${Math.round(info.transposedFreq)} Hz • KEY [${keyChars[0]}]`);
     }
 
     if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
@@ -329,7 +334,7 @@ export const VirtualPianoKeyboard: React.FC<VirtualPianoKeyboardProps> = ({
     return () => {
       if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
     };
-  }, [activeNoteDisplay]);
+  }, [activeNoteDisplay, transpose]);
 
   // Listen to live note events emitted by pianoSynth (only for manual interactions)
   useEffect(() => {

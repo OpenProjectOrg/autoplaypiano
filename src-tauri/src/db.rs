@@ -49,6 +49,12 @@ pub struct DbSheet {
     pub tags: Option<Vec<String>>,
     #[serde(rename = "authorId", default)]
     pub author_id: Option<String>,
+    #[serde(rename = "midiTimingsMs", default)]
+    pub midi_timings_ms: Option<Vec<u64>>,
+    #[serde(rename = "midiHoldMs", default)]
+    pub midi_hold_ms: Option<Vec<u64>>,
+    #[serde(rename = "midiBaseBpm", default)]
+    pub midi_base_bpm: Option<u32>,
 }
 
 pub struct DbState(pub Mutex<Connection>);
@@ -97,12 +103,18 @@ pub fn init_database(db_path: &Path) -> SqlResult<Connection> {
              description TEXT DEFAULT '',
              tags TEXT DEFAULT '',
              author_id TEXT DEFAULT '',
+             midi_timings_json TEXT DEFAULT '',
+             midi_hold_json TEXT DEFAULT '',
+             midi_base_bpm INTEGER DEFAULT 0,
              created_at DATETIME DEFAULT CURRENT_TIMESTAMP
          );",
     )?;
 
-    // Safe migration: add author_id column to sheets if it was created in older schema
+    // Safe migrations for existing databases created in older schemas
     let _ = conn.execute("ALTER TABLE sheets ADD COLUMN author_id TEXT DEFAULT '';", []);
+    let _ = conn.execute("ALTER TABLE sheets ADD COLUMN midi_timings_json TEXT DEFAULT '';", []);
+    let _ = conn.execute("ALTER TABLE sheets ADD COLUMN midi_hold_json TEXT DEFAULT '';", []);
+    let _ = conn.execute("ALTER TABLE sheets ADD COLUMN midi_base_bpm INTEGER DEFAULT 0;", []);
 
     // Seed default master administrator if not exists
     let admin_count: i64 = conn
@@ -500,11 +512,11 @@ pub fn db_get_all_sheets(
 
     let query = match author_id.as_deref() {
         Some(aid) if !aid.trim().is_empty() => {
-            "SELECT id, title, artist, difficulty, bpm, content, is_premium, description, tags, author_id
+            "SELECT id, title, artist, difficulty, bpm, content, is_premium, description, tags, author_id, midi_timings_json, midi_base_bpm, midi_hold_json
              FROM sheets WHERE author_id = ?1 OR author_id = '' OR author_id IS NULL ORDER BY rowid DESC"
         }
         _ => {
-            "SELECT id, title, artist, difficulty, bpm, content, is_premium, description, tags, author_id
+            "SELECT id, title, artist, difficulty, bpm, content, is_premium, description, tags, author_id, midi_timings_json, midi_base_bpm, midi_hold_json
              FROM sheets ORDER BY rowid DESC"
         }
     };
@@ -526,6 +538,24 @@ pub fn db_get_all_sheets(
         };
 
         let is_prem_int: i32 = row.get(6).unwrap_or(0);
+        let timings_json: String = row.get(10).unwrap_or_default();
+        let midi_timings_ms: Option<Vec<u64>> = if timings_json.trim().is_empty() {
+            None
+        } else {
+            serde_json::from_str(&timings_json).ok()
+        };
+        let raw_base_bpm: u32 = row.get(11).unwrap_or(0);
+        let midi_base_bpm = if raw_base_bpm > 0 {
+            Some(raw_base_bpm)
+        } else {
+            None
+        };
+        let hold_json: String = row.get(12).unwrap_or_default();
+        let midi_hold_ms: Option<Vec<u64>> = if hold_json.trim().is_empty() {
+            None
+        } else {
+            serde_json::from_str(&hold_json).ok()
+        };
 
         Ok(DbSheet {
             id: row.get(0)?,
@@ -538,6 +568,9 @@ pub fn db_get_all_sheets(
             description: row.get(7).ok(),
             tags,
             author_id: row.get(9).ok(),
+            midi_timings_ms,
+            midi_hold_ms,
+            midi_base_bpm,
         })
     };
 
@@ -563,10 +596,23 @@ pub fn db_save_sheet(state: tauri::State<'_, DbState>, sheet: DbSheet) -> Result
     let desc_str = sheet.description.as_deref().unwrap_or("");
     let author_str = sheet.author_id.as_deref().unwrap_or("");
     let is_prem_int = if sheet.is_premium { 1 } else { 0 };
+    let timings_json = sheet
+        .midi_timings_ms
+        .as_ref()
+        .filter(|v| !v.is_empty())
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_default();
+    let hold_json = sheet
+        .midi_hold_ms
+        .as_ref()
+        .filter(|v| !v.is_empty())
+        .and_then(|v| serde_json::to_string(v).ok())
+        .unwrap_or_default();
+    let base_bpm_val = sheet.midi_base_bpm.unwrap_or(0);
 
     conn.execute(
-        "INSERT INTO sheets (id, title, artist, difficulty, bpm, content, is_premium, description, tags, author_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        "INSERT INTO sheets (id, title, artist, difficulty, bpm, content, is_premium, description, tags, author_id, midi_timings_json, midi_base_bpm, midi_hold_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             artist = excluded.artist,
@@ -576,7 +622,10 @@ pub fn db_save_sheet(state: tauri::State<'_, DbState>, sheet: DbSheet) -> Result
             is_premium = excluded.is_premium,
             description = excluded.description,
             tags = excluded.tags,
-            author_id = excluded.author_id;",
+            author_id = excluded.author_id,
+            midi_timings_json = excluded.midi_timings_json,
+            midi_base_bpm = excluded.midi_base_bpm,
+            midi_hold_json = excluded.midi_hold_json;",
         params![
             sheet.id,
             sheet.title,
@@ -588,6 +637,9 @@ pub fn db_save_sheet(state: tauri::State<'_, DbState>, sheet: DbSheet) -> Result
             desc_str,
             tags_str,
             author_str,
+            timings_json,
+            base_bpm_val,
+            hold_json,
         ],
     )
     .map_err(|e| e.to_string())?;

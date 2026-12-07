@@ -1,9 +1,10 @@
+import * as Tone from "tone";
+
 // ============================================================================
 // High-Fidelity Acoustic Concert Grand Piano Sound Engine
-// Inspired by Recursive Arts Virtual Piano & Physical Modeling Acoustic Synthesis
-// Features: Multi-harmonic string resonance, percussive felt hammer transients,
-// stereo concert hall convolution reverb, adjustable sustain pedal, and transpose.
-// 100% offline & zero external network latency.
+// Dual Tone.Sampler (Salamander Grand Piano A0-F#8, release: 20s + bass control)
+// matching Play Piano & Recursive Arts Virtual Piano acoustic behavior.
+// 100% offline using bundled local MP3 samples in /samples/piano/.
 // ============================================================================
 
 export type PianoSoundPreset = "grand" | "bright" | "electric" | "harpsichord";
@@ -18,150 +19,292 @@ export interface NoteInfo {
   octave: number;
 }
 
-// 61-Key Virtual Piano standard mapping (C3 to C8)
+const VP_SAMPLE_KEYS =
+  "1!2@34$5%6^78*9(0qQwWeErtTyYuiIoOpPasSdDfgGhHjJklLzZxcCvVbBnm";
+
+const VP_BASE_MIDI = 36; // C2 (matches play-piano-main BASE=36, VirtualPiano.net, RecursiveArts, Roblox)
+const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const BLACK_PITCH_CLASSES = new Set([1, 3, 6, 8, 10]);
+
+// 61-Key Virtual Piano standard mapping (C2 to C7, Middle C = 't')
 export const VIRTUAL_PIANO_KEY_DATA: Record<
   string,
   { noteName: string; scientificNote: string; baseFreq: number; isBlack: boolean; octave: number }
-> = {
-  // Octave 3 (Low Bass)
-  "1": { noteName: "C", scientificNote: "C3", baseFreq: 130.81, isBlack: false, octave: 3 },
-  "!": { noteName: "C#", scientificNote: "C#3", baseFreq: 138.59, isBlack: true, octave: 3 },
-  "2": { noteName: "D", scientificNote: "D3", baseFreq: 146.83, isBlack: false, octave: 3 },
-  "@": { noteName: "D#", scientificNote: "D#3", baseFreq: 155.56, isBlack: true, octave: 3 },
-  "3": { noteName: "E", scientificNote: "E3", baseFreq: 164.81, isBlack: false, octave: 3 },
-  "4": { noteName: "F", scientificNote: "F3", baseFreq: 174.61, isBlack: false, octave: 3 },
-  "$": { noteName: "F#", scientificNote: "F#3", baseFreq: 185.0, isBlack: true, octave: 3 },
-  "5": { noteName: "G", scientificNote: "G3", baseFreq: 196.0, isBlack: false, octave: 3 },
-  "%": { noteName: "G#", scientificNote: "G#3", baseFreq: 207.65, isBlack: true, octave: 3 },
-  "6": { noteName: "A", scientificNote: "A3", baseFreq: 220.0, isBlack: false, octave: 3 },
-  "^": { noteName: "A#", scientificNote: "A#3", baseFreq: 233.08, isBlack: true, octave: 3 },
-  "7": { noteName: "B", scientificNote: "B3", baseFreq: 246.94, isBlack: false, octave: 3 },
+> = Object.fromEntries(
+  Array.from(VP_SAMPLE_KEYS).map((char, idx) => {
+    const midi = VP_BASE_MIDI + idx;
+    const pc = midi % 12;
+    const noteName = NOTE_NAMES[pc];
+    const octave = Math.floor(midi / 12) - 1;
+    const baseFreq = Math.round(440 * Math.pow(2, (midi - 69) / 12) * 100) / 100;
+    return [
+      char,
+      {
+        noteName,
+        scientificNote: `${noteName}${octave}`,
+        baseFreq,
+        isBlack: BLACK_PITCH_CLASSES.has(pc),
+        octave,
+      },
+    ];
+  })
+);
 
-  // Octave 4 (Middle Octave - C4 to B4)
-  "8": { noteName: "C", scientificNote: "C4", baseFreq: 261.63, isBlack: false, octave: 4 },
-  "*": { noteName: "C#", scientificNote: "C#4", baseFreq: 277.18, isBlack: true, octave: 4 },
-  "9": { noteName: "D", scientificNote: "D4", baseFreq: 293.66, isBlack: false, octave: 4 },
-  "(": { noteName: "D#", scientificNote: "D#4", baseFreq: 311.13, isBlack: true, octave: 4 },
-  "0": { noteName: "E", scientificNote: "E4", baseFreq: 329.63, isBlack: false, octave: 4 },
-  "q": { noteName: "F", scientificNote: "F4", baseFreq: 349.23, isBlack: false, octave: 4 },
-  "Q": { noteName: "F#", scientificNote: "F#4", baseFreq: 369.99, isBlack: true, octave: 4 },
-  "w": { noteName: "G", scientificNote: "G4", baseFreq: 392.0, isBlack: false, octave: 4 },
-  "W": { noteName: "G#", scientificNote: "G#4", baseFreq: 415.3, isBlack: true, octave: 4 },
-  "e": { noteName: "A", scientificNote: "A4", baseFreq: 440.0, isBlack: false, octave: 4 },
-  "E": { noteName: "A#", scientificNote: "A#4", baseFreq: 466.16, isBlack: true, octave: 4 },
-  "r": { noteName: "B", scientificNote: "B4", baseFreq: 493.88, isBlack: false, octave: 4 },
-
-  // Octave 5 (Treble Octave - C5 to B5)
-  "t": { noteName: "C", scientificNote: "C5", baseFreq: 523.25, isBlack: false, octave: 5 },
-  "T": { noteName: "C#", scientificNote: "C#5", baseFreq: 554.37, isBlack: true, octave: 5 },
-  "y": { noteName: "D", scientificNote: "D5", baseFreq: 587.33, isBlack: false, octave: 5 },
-  "Y": { noteName: "D#", scientificNote: "D#5", baseFreq: 622.25, isBlack: true, octave: 5 },
-  "u": { noteName: "E", scientificNote: "E5", baseFreq: 659.25, isBlack: false, octave: 5 },
-  "i": { noteName: "F", scientificNote: "F5", baseFreq: 698.46, isBlack: false, octave: 5 },
-  "I": { noteName: "F#", scientificNote: "F#5", baseFreq: 739.99, isBlack: true, octave: 5 },
-  "o": { noteName: "G", scientificNote: "G5", baseFreq: 783.99, isBlack: false, octave: 5 },
-  "O": { noteName: "G#", scientificNote: "G#5", baseFreq: 830.61, isBlack: true, octave: 5 },
-  "p": { noteName: "A", scientificNote: "A5", baseFreq: 880.0, isBlack: false, octave: 5 },
-  "P": { noteName: "A#", scientificNote: "A#5", baseFreq: 932.33, isBlack: true, octave: 5 },
-  "a": { noteName: "B", scientificNote: "B5", baseFreq: 987.77, isBlack: false, octave: 5 },
-
-  // Octave 6 (High Treble - C6 to B6)
-  "s": { noteName: "C", scientificNote: "C6", baseFreq: 1046.5, isBlack: false, octave: 6 },
-  "S": { noteName: "C#", scientificNote: "C#6", baseFreq: 1108.73, isBlack: true, octave: 6 },
-  "d": { noteName: "D", scientificNote: "D6", baseFreq: 1174.66, isBlack: false, octave: 6 },
-  "D": { noteName: "D#", scientificNote: "D#6", baseFreq: 1244.51, isBlack: true, octave: 6 },
-  "f": { noteName: "E", scientificNote: "E6", baseFreq: 1318.51, isBlack: false, octave: 6 },
-  "g": { noteName: "F", scientificNote: "F6", baseFreq: 1396.91, isBlack: false, octave: 6 },
-  "G": { noteName: "F#", scientificNote: "F#6", baseFreq: 1479.98, isBlack: true, octave: 6 },
-  "h": { noteName: "G", scientificNote: "G6", baseFreq: 1567.98, isBlack: false, octave: 6 },
-  "H": { noteName: "G#", scientificNote: "G#6", baseFreq: 1661.22, isBlack: true, octave: 6 },
-  "j": { noteName: "A", scientificNote: "A6", baseFreq: 1760.0, isBlack: false, octave: 6 },
-  "J": { noteName: "A#", scientificNote: "A#6", baseFreq: 1864.66, isBlack: true, octave: 6 },
-  "k": { noteName: "B", scientificNote: "B6", baseFreq: 1975.53, isBlack: false, octave: 6 },
-
-  // Octave 7 & Top C8
-  "l": { noteName: "C", scientificNote: "C7", baseFreq: 2093.0, isBlack: false, octave: 7 },
-  "L": { noteName: "C#", scientificNote: "C#7", baseFreq: 2217.46, isBlack: true, octave: 7 },
-  "z": { noteName: "D", scientificNote: "D7", baseFreq: 2349.32, isBlack: false, octave: 7 },
-  "Z": { noteName: "D#", scientificNote: "D#7", baseFreq: 2489.02, isBlack: true, octave: 7 },
-  "x": { noteName: "E", scientificNote: "E7", baseFreq: 2637.02, isBlack: false, octave: 7 },
-  "c": { noteName: "F", scientificNote: "F7", baseFreq: 2793.83, isBlack: false, octave: 7 },
-  "C": { noteName: "F#", scientificNote: "F#7", baseFreq: 2959.96, isBlack: true, octave: 7 },
-  "v": { noteName: "G", scientificNote: "G7", baseFreq: 3135.96, isBlack: false, octave: 7 },
-  "V": { noteName: "G#", scientificNote: "G#7", baseFreq: 3322.44, isBlack: true, octave: 7 },
-  "b": { noteName: "A", scientificNote: "A7", baseFreq: 3520.0, isBlack: false, octave: 7 },
-  "B": { noteName: "A#", scientificNote: "A#7", baseFreq: 3729.31, isBlack: true, octave: 7 },
-  "n": { noteName: "B", scientificNote: "B7", baseFreq: 3951.07, isBlack: false, octave: 7 },
-  "m": { noteName: "C", scientificNote: "C8", baseFreq: 4186.01, isBlack: false, octave: 8 },
+const SALAMANDER_SAMPLE_URLS: Record<string, string> = {
+  A0: "A0.mp3",
+  C1: "C1.mp3",
+  "D#1": "Ds1.mp3",
+  "F#1": "Fs1.mp3",
+  A1: "A1.mp3",
+  C2: "C2.mp3",
+  "D#2": "Ds2.mp3",
+  "F#2": "Fs2.mp3",
+  A2: "A2.mp3",
+  C3: "C3.mp3",
+  "D#3": "Ds3.mp3",
+  "F#3": "Fs3.mp3",
+  A3: "A3.mp3",
+  C4: "C4.mp3",
+  "D#4": "Ds4.mp3",
+  "F#4": "Fs4.mp3",
+  A4: "A4.mp3",
+  C5: "C5.mp3",
+  "D#5": "Ds5.mp3",
+  "F#5": "Fs5.mp3",
+  A5: "A5.mp3",
+  C6: "C6.mp3",
+  "D#6": "Ds6.mp3",
+  "F#6": "Fs6.mp3",
+  A6: "A6.mp3",
+  C7: "C7.mp3",
+  "D#7": "Ds7.mp3",
+  "F#7": "Fs7.mp3",
+  A7: "A7.mp3",
+  C8: "C8.mp3",
+  "D#8": "Ds8.mp3",
+  "F#8": "Fs8.mp3",
 };
 
+const PIANO_VELOCITY = 0.7;
+const BASS_CUTOFF_MIDI = 48; // C3
+const BASS_AUTO_RELEASE_MS = 1500;
+const BASS_OVERLAP_MS = 30;
+
+function midiToNoteName(midi: number): string {
+  const name = NOTE_NAMES[((midi % 12) + 12) % 12];
+  const octave = Math.floor(midi / 12) - 1;
+  return `${name}${octave}`;
+}
+
 class PianoSynth {
-  private ctx: AudioContext | null = null;
   // Default is muted to prevent collision with Roblox audio output
   public isMuted: boolean = true;
   public sustain: boolean = true;
   public transpose: number = 0; // -12 to +12 semitones
   public preset: PianoSoundPreset = "grand";
+  public volume: number = 1.0; // 0.0 to 1.0
 
-  private masterGain: GainNode | null = null;
-  private convolver: ConvolverNode | null = null;
-  private wetGain: GainNode | null = null;
-  private dryGain: GainNode | null = null;
+  // Tone.js Dual-Sampler Engine (Play Piano architecture)
+  private volumeNode: Tone.Volume | null = null;
+  private mainSampler: Tone.Sampler | null = null;
+  private bassSampler: Tone.Sampler | null = null;
+  private toneInitPromise: Promise<void> | null = null;
+  private toneGeneration = 0;
+  private deferredNotes: Set<string> = new Set();
+  private bassReleaseTimers: Map<string, { at: number; timer: ReturnType<typeof setTimeout> }> =
+    new Map();
+  private mainReleaseTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
 
+  // Lightweight fallback Web Audio context (for electric / harpsichord presets)
+  private fallbackCtx: AudioContext | null = null;
+  private fallbackMaster: GainNode | null = null;
   private activeAudioNodes: Array<{ stop: () => void }> = [];
   private noteListeners: Array<(info: NoteInfo) => void> = [];
 
-  private initCtx() {
-    if (!this.ctx) {
+  private applyToneVolume() {
+    if (!this.volumeNode) return;
+    const db =
+      this.volume <= 0 ? -Infinity : Math.min(0, Math.max(-50, 20 * Math.log10(this.volume)));
+    this.volumeNode.volume.value = db;
+  }
+
+  public setVolume(vol: number) {
+    this.volume = Math.max(0, Math.min(1, Number(vol) || 0));
+    this.applyToneVolume();
+    if (this.fallbackMaster && this.fallbackCtx) {
+      this.fallbackMaster.gain.setValueAtTime(this.volume * 0.7, this.fallbackCtx.currentTime);
+    }
+  }
+
+  public setSustain(enabled: boolean) {
+    this.sustain = Boolean(enabled);
+    if (!this.sustain && this.mainSampler) {
+      for (const noteName of this.deferredNotes) {
+        try {
+          this.mainSampler.triggerRelease(noteName);
+        } catch {
+          // ignore
+        }
+      }
+      this.deferredNotes.clear();
+    }
+  }
+
+  private ensureToneSamplers(): Promise<void> {
+    if (this.toneInitPromise) return this.toneInitPromise;
+
+    this.toneInitPromise = new Promise<void>((resolve) => {
+      try {
+        const vol = new Tone.Volume(0).toDestination();
+        this.volumeNode = vol;
+        this.applyToneVolume();
+
+        let mainLoaded = false;
+        let bassLoaded = false;
+        const maybeResolve = () => {
+          if (mainLoaded && bassLoaded) resolve();
+        };
+
+        this.mainSampler = new Tone.Sampler({
+          urls: SALAMANDER_SAMPLE_URLS,
+          baseUrl: "/samples/piano/",
+          release: 20,
+          onload: () => {
+            mainLoaded = true;
+            maybeResolve();
+          },
+          onerror: () => {
+            mainLoaded = true;
+            maybeResolve();
+          },
+        }).connect(vol);
+
+        this.bassSampler = new Tone.Sampler({
+          urls: SALAMANDER_SAMPLE_URLS,
+          baseUrl: "/samples/piano/",
+          release: 0.8,
+          onload: () => {
+            bassLoaded = true;
+            maybeResolve();
+          },
+          onerror: () => {
+            bassLoaded = true;
+            maybeResolve();
+          },
+        }).connect(vol);
+      } catch {
+        this.toneInitPromise = null;
+        resolve();
+      }
+    });
+
+    return this.toneInitPromise;
+  }
+
+  public preloadSamples() {
+    if (typeof window === "undefined") return;
+    void this.ensureToneSamplers();
+  }
+
+  private releaseBassNote(noteName: string) {
+    const entry = this.bassReleaseTimers.get(noteName);
+    if (entry) {
+      clearTimeout(entry.timer);
+      this.bassReleaseTimers.delete(noteName);
+      try {
+        this.bassSampler?.triggerRelease(noteName);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private triggerToneNote(targetMidi: number, durationSec: number) {
+    if (!this.mainSampler || !this.bassSampler) return;
+    const noteName = midiToNoteName(targetMidi);
+
+    const holdMs = Math.max(40, Math.round(durationSec * 1000));
+
+    if (targetMidi < BASS_CUTOFF_MIDI) {
+      const nowMs = performance.now();
+      for (const [prevNote, info] of this.bassReleaseTimers) {
+        if (nowMs - info.at > BASS_OVERLAP_MS) {
+          this.releaseBassNote(prevNote);
+        }
+      }
+      const existing = this.bassReleaseTimers.get(noteName);
+      if (existing) clearTimeout(existing.timer);
+      const timer = setTimeout(
+        () => this.releaseBassNote(noteName),
+        Math.min(BASS_AUTO_RELEASE_MS, holdMs)
+      );
+      this.bassReleaseTimers.set(noteName, { at: nowMs, timer });
+      this.bassSampler.triggerAttack(noteName, undefined, PIANO_VELOCITY);
+      return;
+    }
+
+    // Cancel any pending release on the same pitch so rapid re-strikes aren't cut short
+    this.deferredNotes.delete(noteName);
+    const prevTimer = this.mainReleaseTimers.get(noteName);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      this.mainReleaseTimers.delete(noteName);
+    }
+
+    this.mainSampler.triggerAttack(noteName, undefined, PIANO_VELOCITY);
+    const gen = this.toneGeneration;
+    const relTimer = setTimeout(() => {
+      if (this.mainReleaseTimers.get(noteName) === relTimer) {
+        this.mainReleaseTimers.delete(noteName);
+      }
+      if (gen !== this.toneGeneration) return;
+      if (this.sustain) {
+        this.deferredNotes.add(noteName);
+      } else {
+        try {
+          this.mainSampler?.triggerRelease(noteName);
+        } catch {
+          // ignore
+        }
+      }
+    }, holdMs);
+    this.mainReleaseTimers.set(noteName, relTimer);
+  }
+
+  private initFallbackCtx() {
+    if (!this.fallbackCtx) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
-
-      // Master Gain
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.setValueAtTime(0.7, this.ctx.currentTime);
-      this.masterGain.connect(this.ctx.destination);
-
-      // Reverb Bus (Convolver simulation of a wooden concert piano hall)
-      this.convolver = this.ctx.createConvolver();
-      this.convolver.buffer = this.buildConcertHallImpulse(2.5, 2.4);
-
-      this.wetGain = this.ctx.createGain();
-      this.wetGain.gain.setValueAtTime(0.35, this.ctx.currentTime);
-      this.convolver.connect(this.wetGain);
-      this.wetGain.connect(this.masterGain);
-
-      this.dryGain = this.ctx.createGain();
-      this.dryGain.gain.setValueAtTime(0.75, this.ctx.currentTime);
-      this.dryGain.connect(this.masterGain);
+      this.fallbackCtx = new AudioCtx();
+      this.fallbackMaster = this.fallbackCtx.createGain();
+      this.fallbackMaster.gain.setValueAtTime(this.volume * 0.7, this.fallbackCtx.currentTime);
+      this.fallbackMaster.connect(this.fallbackCtx.destination);
     }
-
-    if (this.ctx.state === "suspended") {
-      this.ctx.resume();
+    if (this.fallbackCtx.state === "suspended") {
+      void this.fallbackCtx.resume();
     }
-  }
-
-  // Generate synthetic stereo concert hall impulse response
-  private buildConcertHallImpulse(durationSec: number = 2.0, decay: number = 2.5): AudioBuffer | null {
-    if (!this.ctx) return null;
-    const sampleRate = this.ctx.sampleRate;
-    const length = sampleRate * durationSec;
-    const impulse = this.ctx.createBuffer(2, length, sampleRate);
-    const left = impulse.getChannelData(0);
-    const right = impulse.getChannelData(1);
-
-    for (let i = 0; i < length; i++) {
-      const t = i / length;
-      const envelope = Math.exp(-t * decay);
-      // Discrete early reflection simulation + smooth diffuse tail
-      left[i] = (Math.random() * 2 - 1) * envelope;
-      right[i] = (Math.random() * 2 - 1) * envelope;
-    }
-    return impulse;
   }
 
   public stopAll() {
+    this.toneGeneration++;
+    for (const timer of this.mainReleaseTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.mainReleaseTimers.clear();
+    for (const entry of this.bassReleaseTimers.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.bassReleaseTimers.clear();
+    this.deferredNotes.clear();
+
+    try {
+      this.mainSampler?.releaseAll();
+      this.bassSampler?.releaseAll();
+    } catch {
+      // ignore
+    }
+
     for (const item of this.activeAudioNodes) {
       try {
         item.stop();
@@ -170,22 +313,18 @@ class PianoSynth {
       }
     }
     this.activeAudioNodes = [];
-    if (this.ctx && this.ctx.state === "running") {
-      try {
-        this.ctx.suspend();
-      } catch {
-        // ignore
-      }
-    }
   }
 
   public resumeAudio() {
-    if (this.ctx && this.ctx.state === "suspended") {
-      try {
-        this.ctx.resume();
-      } catch {
-        // ignore
+    try {
+      if (Tone.getContext().state !== "running") {
+        void Tone.start();
       }
+    } catch {
+      // ignore
+    }
+    if (this.fallbackCtx && this.fallbackCtx.state === "suspended") {
+      void this.fallbackCtx.resume();
     }
   }
 
@@ -216,20 +355,17 @@ class PianoSynth {
       octave: 4,
     };
 
-    // Semitone transposition: f * 2^(transpose / 12)
     const factor = Math.pow(2, this.transpose / 12);
     const transposedFreq = data.baseFreq * factor;
 
-    // Transposed note name calculation
-    const noteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-    const baseIndex = noteNames.indexOf(data.noteName);
+    const baseIndex = NOTE_NAMES.indexOf(data.noteName);
     let transposedNoteName = data.noteName;
     let transposedOctave = data.octave;
 
     if (baseIndex !== -1 && this.transpose !== 0) {
       const rawIndex = baseIndex + this.transpose;
       const modIndex = ((rawIndex % 12) + 12) % 12;
-      transposedNoteName = noteNames[modIndex];
+      transposedNoteName = NOTE_NAMES[modIndex];
       transposedOctave += Math.floor(rawIndex / 12);
     }
 
@@ -244,164 +380,87 @@ class PianoSynth {
     };
   }
 
-  public playNote(c: string, durationSec: number = 0.5, forceSound: boolean = false) {
+  public playNote(
+    c: string,
+    durationSec: number = 0.5,
+    forceSound: boolean = false
+  ) {
     if (this.isMuted && !forceSound) return;
 
     const noteInfo = this.getNoteInfo(c);
     this.notifyNote(noteInfo);
 
-    try {
-      this.initCtx();
-      if (!this.ctx || !this.dryGain || !this.convolver) return;
+    const keyIdx = VP_SAMPLE_KEYS.indexOf(c);
+    if ((this.preset === "grand" || this.preset === "bright") && keyIdx !== -1) {
+      const targetMidi = Math.min(108, Math.max(21, VP_BASE_MIDI + keyIdx + this.transpose));
+      const samplersLoaded = Boolean(this.mainSampler?.loaded) && Boolean(this.bassSampler?.loaded);
 
-      const now = this.ctx.currentTime;
-      const freq = noteInfo.transposedFreq;
-
-      // Stereo Panning (simulate acoustic pianist position: bass left, treble right)
-      const panner = this.ctx.createStereoPanner
-        ? this.ctx.createStereoPanner()
-        : null;
-      if (panner) {
-        // Range from -0.35 (C3 bass) to +0.35 (C8 treble)
-        const panValue = Math.min(0.4, Math.max(-0.4, ((freq - 440) / 1600) * 0.4));
-        panner.pan.setValueAtTime(panValue, now);
-      }
-
-      // Wooden Soundboard Filter (Warm lowpass with gentle body resonance)
-      const soundboard = this.ctx.createBiquadFilter();
-      soundboard.type = "lowpass";
-      const filterCutoff = this.preset === "bright" ? 4800 : this.preset === "electric" ? 2200 : 3200;
-      soundboard.frequency.setValueAtTime(filterCutoff, now);
-      soundboard.Q.setValueAtTime(0.85, now);
-
-      // Warm Acoustic Body Formant Filter (Emulates 9-foot wooden piano rim warmth)
-      const bodyFilter = this.ctx.createBiquadFilter();
-      bodyFilter.type = "peaking";
-      bodyFilter.frequency.setValueAtTime(360, now);
-      bodyFilter.Q.setValueAtTime(1.2, now);
-      bodyFilter.gain.setValueAtTime(3.5, now);
-
-      // Main Voice Gain
-      const voiceGain = this.ctx.createGain();
-      voiceGain.gain.setValueAtTime(0, now);
-
-      // Connect Voice -> Soundboard -> BodyFilter -> Panner -> Wet (Convolver) + Dry
-      voiceGain.connect(soundboard);
-      soundboard.connect(bodyFilter);
-      if (panner) {
-        bodyFilter.connect(panner);
-        panner.connect(this.dryGain);
-        panner.connect(this.convolver);
-      } else {
-        bodyFilter.connect(this.dryGain);
-        bodyFilter.connect(this.convolver);
-      }
-
-      // Melodic Acoustic Piano Envelope (Smooth singing tone with natural decay)
-      const effectiveDecay = this.sustain ? Math.max(durationSec * 3.0, 3.2) : Math.max(durationSec, 0.75);
-      const strikeGain = this.preset === "harpsichord" ? 0.22 : 0.26;
-
-      voiceGain.gain.linearRampToValueAtTime(strikeGain, now + 0.007);
-      voiceGain.gain.exponentialRampToValueAtTime(0.0003, now + effectiveDecay);
-
-      // ======================================================================
-      // 1. Multi-Harmonic String Oscillators with Trichord Acoustic Detuning
-      // ======================================================================
-      const harmonicProfiles: Record<PianoSoundPreset, Array<{ mult: number; gain: number; type: OscillatorType }>> = {
-        grand: [
-          { mult: 1.0, gain: 0.9, type: "sine" },
-          { mult: 2.0, gain: 0.42, type: "sine" },
-          { mult: 3.0, gain: 0.22, type: "sine" },
-          { mult: 4.0, gain: 0.09, type: "sine" },
-          { mult: 5.0, gain: 0.04, type: "sine" },
-        ],
-        bright: [
-          { mult: 1.0, gain: 0.85, type: "triangle" },
-          { mult: 2.0, gain: 0.6, type: "sine" },
-          { mult: 3.0, gain: 0.32, type: "triangle" },
-          { mult: 4.0, gain: 0.18, type: "sine" },
-          { mult: 5.0, gain: 0.08, type: "sine" },
-        ],
-        electric: [
-          { mult: 1.0, gain: 1.0, type: "sine" },
-          { mult: 2.0, gain: 0.25, type: "sine" },
-          { mult: 3.0, gain: 0.12, type: "sine" },
-        ],
-        harpsichord: [
-          { mult: 1.0, gain: 0.8, type: "sawtooth" },
-          { mult: 2.0, gain: 0.6, type: "sawtooth" },
-          { mult: 3.0, gain: 0.4, type: "triangle" },
-          { mult: 4.0, gain: 0.2, type: "sine" },
-        ],
-      };
-
-      const harmonics = harmonicProfiles[this.preset] || harmonicProfiles.grand;
-      const createdOscs: OscillatorNode[] = [];
-
-      for (const h of harmonics) {
-        // Inharmonicity factor: strings naturally stretch higher harmonics slightly
-        const inharmonicity = 1.0 + (h.mult - 1) * 0.0005;
-        const targetFreq = freq * h.mult * inharmonicity;
-
-        // For Grand preset fundamental, use 2 unison detuned strings (trichord chorus) for rich singing acoustic sound!
-        const detuneVariants =
-          this.preset === "grand" && h.mult === 1.0
-            ? [-1.0, 1.0]
-            : [0.0];
-
-        for (const detuneCents of detuneVariants) {
-          const osc = this.ctx.createOscillator();
-          const hGain = this.ctx.createGain();
-
-          osc.type = h.type;
-          osc.frequency.setValueAtTime(targetFreq, now);
-          if (detuneCents !== 0) {
-            osc.detune.setValueAtTime(detuneCents, now);
-          }
-
-          const partialGain = detuneVariants.length > 1 ? h.gain * 0.62 : h.gain;
-          hGain.gain.setValueAtTime(partialGain, now);
-
-          // Higher harmonics die out faster than the fundamental
-          const hDecay = Math.max(0.25, effectiveDecay / Math.sqrt(h.mult));
-          hGain.gain.exponentialRampToValueAtTime(0.0008, now + hDecay);
-
-          osc.connect(hGain);
-          hGain.connect(voiceGain);
-
-          osc.start(now);
-          osc.stop(now + effectiveDecay);
-          createdOscs.push(osc);
+      if (samplersLoaded) {
+        if (Tone.getContext().state !== "running") {
+          void Tone.start();
         }
+        this.triggerToneNote(targetMidi, durationSec);
+        return;
       }
 
-      // ======================================================================
-      // 2. Felt Hammer Attack Transient (Soft Wooden Knock at Key Contact)
-      // ======================================================================
-      if (this.preset === "grand" || this.preset === "bright") {
-        const hammerOsc = this.ctx.createOscillator();
-        const hammerGain = this.ctx.createGain();
+      const gen = this.toneGeneration;
+      void (async () => {
+        await this.ensureToneSamplers();
+        if (Tone.getContext().state !== "running") {
+          await Tone.start();
+        }
+        if (gen === this.toneGeneration && this.mainSampler?.loaded) {
+          this.triggerToneNote(targetMidi, durationSec);
+        }
+      })();
+      return;
+    }
 
-        hammerOsc.type = "sine";
-        // Gentle low frequency body tap: 170Hz dropping to 45Hz in 14ms
-        hammerOsc.frequency.setValueAtTime(170, now);
-        hammerOsc.frequency.exponentialRampToValueAtTime(45, now + 0.015);
+    // Fallback synthesis for "electric" / "harpsichord" presets
+    try {
+      this.initFallbackCtx();
+      if (!this.fallbackCtx || !this.fallbackMaster) return;
 
-        hammerGain.gain.setValueAtTime(0.10, now);
-        hammerGain.gain.exponentialRampToValueAtTime(0.001, now + 0.015);
+      const now = this.fallbackCtx.currentTime;
+      const freq = noteInfo.transposedFreq;
+      const voiceGain = this.fallbackCtx.createGain();
+      const effectiveDecay = this.sustain
+        ? Math.max(durationSec * 2.5, 2.2)
+        : Math.max(durationSec, 0.55);
 
-        hammerOsc.connect(hammerGain);
-        hammerGain.connect(voiceGain);
+      voiceGain.gain.setValueAtTime(0.0001, now);
+      voiceGain.gain.linearRampToValueAtTime(0.24, now + 0.006);
+      voiceGain.gain.exponentialRampToValueAtTime(0.0002, now + effectiveDecay);
+      voiceGain.connect(this.fallbackMaster);
 
-        hammerOsc.start(now);
-        hammerOsc.stop(now + 0.018);
-        createdOscs.push(hammerOsc);
+      const profile =
+        this.preset === "harpsichord"
+          ? [
+              { mult: 1.0, gain: 0.7, type: "sawtooth" as OscillatorType },
+              { mult: 2.0, gain: 0.45, type: "triangle" as OscillatorType },
+            ]
+          : [
+              { mult: 1.0, gain: 0.9, type: "sine" as OscillatorType },
+              { mult: 2.0, gain: 0.25, type: "sine" as OscillatorType },
+            ];
+
+      const oscs: OscillatorNode[] = [];
+      for (const h of profile) {
+        const osc = this.fallbackCtx.createOscillator();
+        const hg = this.fallbackCtx.createGain();
+        osc.type = h.type;
+        osc.frequency.setValueAtTime(freq * h.mult, now);
+        hg.gain.setValueAtTime(h.gain, now);
+        osc.connect(hg);
+        hg.connect(voiceGain);
+        osc.start(now);
+        osc.stop(now + effectiveDecay);
+        oscs.push(osc);
       }
 
-      // Memory cleanup
       const nodeItem = {
         stop: () => {
-          for (const o of createdOscs) {
+          for (const o of oscs) {
             try {
               o.stop();
             } catch {
@@ -411,10 +470,9 @@ class PianoSynth {
         },
       };
       this.activeAudioNodes.push(nodeItem);
-
       setTimeout(() => {
         this.activeAudioNodes = this.activeAudioNodes.filter((n) => n !== nodeItem);
-      }, effectiveDecay * 1000 + 100);
+      }, effectiveDecay * 1000 + 80);
     } catch (err) {
       console.warn("Web Audio synthesis error:", err);
     }

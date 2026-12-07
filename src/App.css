@@ -1840,23 +1840,37 @@ pre,
 .notation-line-content {
   flex: 1;
   word-break: break-word;
+  text-align: center;
+  line-height: 2.05;
 }
 
 .notation-token {
   display: inline-block;
-  padding: 3px 6px;
-  border-radius: 6px;
+  padding: 2px 7px;
+  border-radius: 7px;
   font-family: var(--font-mono);
   font-weight: 700;
-  transition: color 0.1s ease;
+  transition: background-color 0.08s ease, color 0.08s ease, transform 0.08s ease;
+}
+
+.token-chord.token-upcoming {
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.token-in-section.token-upcoming,
+.token-in-section.token-passed {
+  background: rgba(204, 120, 92, 0.18);
+  border: 1px solid rgba(204, 120, 92, 0.32);
 }
 
 .whitespace-token {
-  color: #3f3f46;
+  color: #52525b;
+  padding: 0 2px;
 }
 
 .token-upcoming {
-  color: #ffffff;
+  color: #f4f4f5;
   font-weight: 700;
   background: transparent;
 }
@@ -1867,30 +1881,30 @@ pre,
 
 .playable-token.cursor-pointer:hover {
   color: #ffb8a6;
-  background: transparent;
+  background: rgba(204, 120, 92, 0.16);
 }
 
 .token-passed {
-  color: #22c55e;
+  color: #4ade80;
   font-weight: 700;
   background: transparent;
 }
 
 .token-active {
-  color: #ff9d80;
+  color: #ffffff !important;
   font-weight: 800;
-  background: transparent !important;
-  box-shadow: none !important;
-  border: none !important;
-  transform: none !important;
+  background: var(--primary) !important;
+  box-shadow: 0 2px 12px rgba(204, 120, 92, 0.55) !important;
+  border: 1px solid rgba(255, 255, 255, 0.25) !important;
+  transform: scale(1.06) !important;
 }
 
 .token-start-pin {
-  color: #ff9d80;
+  color: #ffffff !important;
   font-weight: 800;
-  background: transparent !important;
-  box-shadow: none !important;
-  border: none !important;
+  background: rgba(204, 120, 92, 0.8) !important;
+  box-shadow: 0 1px 8px rgba(204, 120, 92, 0.4) !important;
+  border: 1px solid rgba(255, 255, 255, 0.2) !important;
   transform: none !important;
 }
 

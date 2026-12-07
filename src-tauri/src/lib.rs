@@ -10,7 +10,7 @@ use db::{
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::{self, sleep};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 static IS_PLAYING: AtomicBool = AtomicBool::new(false);
@@ -33,6 +33,7 @@ struct TickPayload {
     current_index: usize,
     total_events: usize,
     note_display: String,
+    hold_ms: Option<u64>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -52,8 +53,22 @@ pub struct FetchedSheetData {
 }
 
 #[tauri::command]
-fn parse_sheet(raw_content: String, bpm: u32) -> parser::SheetParseResult {
-    parser::parse_virtual_piano_sheet(&raw_content, bpm)
+fn parse_sheet(
+    raw_content: String,
+    bpm: u32,
+    midi_timings_ms: Option<Vec<u64>>,
+    midi_base_bpm: Option<u32>,
+    transpose: Option<i32>,
+    midi_hold_ms: Option<Vec<u64>>,
+) -> parser::SheetParseResult {
+    parser::parse_virtual_piano_sheet_with_options(
+        &raw_content,
+        bpm,
+        midi_timings_ms.as_deref(),
+        midi_base_bpm,
+        transpose.unwrap_or(0),
+        midi_hold_ms.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -155,6 +170,8 @@ fn start_playback(
     countdown_sec: u32,
     speed_multiplier: f64,
     start_index: Option<usize>,
+    end_index: Option<usize>,
+    looped: Option<bool>,
 ) -> Result<String, String> {
     if events.is_empty() {
         return Err("No notes to play".to_string());
@@ -171,7 +188,10 @@ fn start_playback(
         1.0
     };
 
-    let start_idx = start_index.unwrap_or(0).min(events.len().saturating_sub(1));
+    let last_event_idx = events.len().saturating_sub(1);
+    let range_end = end_index.unwrap_or(last_event_idx).min(last_event_idx);
+    let start_idx = start_index.unwrap_or(0).min(range_end);
+    let should_loop = looped.unwrap_or(false);
 
     thread::spawn(move || {
         // 1. Countdown loop
@@ -216,43 +236,61 @@ fn start_playback(
         });
         sleep(Duration::from_millis(100));
 
-        // 2. Playback loop
+        // 2. High-precision cumulative origin-anchored loop (matches play-piano-main/roblox.rs)
+        #[cfg(windows)]
+        let _timer_guard = keyboard::win_impl::HighResTimerGuard::new();
+
         let total = events.len();
+        let mut offsets_ms = Vec::with_capacity(total + 1);
+        let mut cum_ms = 0.0_f64;
+        for ev in &events {
+            offsets_ms.push(cum_ms);
+            cum_ms += ev.delay_after_ms as f64;
+        }
+        offsets_ms.push(cum_ms);
+
         let mut completed = true;
         let mut idx = start_idx;
+        let mut pass_origin =
+            Instant::now() - Duration::from_secs_f64((offsets_ms[idx] / speed) / 1000.0);
 
-        while idx < total {
+        while idx <= range_end && idx < total {
             if !IS_PLAYING.load(Ordering::SeqCst) {
                 completed = false;
                 break;
             }
 
             // A. Handle pause state before note execution
-            while IS_PAUSED.load(Ordering::SeqCst) {
-                if !IS_PLAYING.load(Ordering::SeqCst) {
-                    completed = false;
-                    break;
-                }
+            if IS_PAUSED.load(Ordering::SeqCst) {
+                while IS_PAUSED.load(Ordering::SeqCst) {
+                    if !IS_PLAYING.load(Ordering::SeqCst) {
+                        completed = false;
+                        break;
+                    }
 
-                // Check if user sought to a new note while paused
-                let sought = SEEK_INDEX.swap(-1, Ordering::SeqCst);
-                if sought >= 0 && (sought as usize) < total {
-                    idx = sought as usize;
-                    let _ = app.emit("playback-tick", TickPayload {
-                        current_index: idx,
-                        total_events: total,
-                        note_display: events[idx].display.clone(),
-                    });
-                }
+                    // Check if user sought to a new note while paused
+                    let sought = SEEK_INDEX.swap(-1, Ordering::SeqCst);
+                    if sought >= 0 && (sought as usize) < total {
+                        idx = sought as usize;
+                        let _ = app.emit("playback-tick", TickPayload {
+                            current_index: idx,
+                            total_events: total,
+                            note_display: events[idx].display.clone(),
+                            hold_ms: events[idx].hold_ms.map(|h| ((h as f64) / speed).round().max(40.0) as u64),
+                        });
+                    }
 
-                #[cfg(windows)]
-                if keyboard::win_impl::is_esc_pressed() {
-                    IS_PLAYING.store(false, Ordering::SeqCst);
-                    IS_PAUSED.store(false, Ordering::SeqCst);
-                    completed = false;
-                    break;
+                    #[cfg(windows)]
+                    if keyboard::win_impl::is_esc_pressed() {
+                        IS_PLAYING.store(false, Ordering::SeqCst);
+                        IS_PAUSED.store(false, Ordering::SeqCst);
+                        completed = false;
+                        break;
+                    }
+                    sleep(Duration::from_millis(15));
                 }
-                sleep(Duration::from_millis(20));
+                pass_origin =
+                    Instant::now() - Duration::from_secs_f64((offsets_ms[idx] / speed) / 1000.0);
             }
 
             if !completed || !IS_PLAYING.load(Ordering::SeqCst) {
@@ -268,55 +306,122 @@ fn start_playback(
             }
 
             let event = &events[idx];
+            let scaled_hold = event
+                .hold_ms
+                .map(|h| ((h as f64) / speed).round().max(40.0) as u64);
 
             let _ = app.emit("playback-tick", TickPayload {
                 current_index: idx,
                 total_events: total,
                 note_display: event.display.clone(),
+                hold_ms: scaled_hold,
             });
 
-            #[cfg(windows)]
-            {
-                if event.is_chord {
-                    let targets: Vec<keyboard::win_impl::KeyTarget> = event
-                        .keys
-                        .iter()
-                        .filter_map(|&k| keyboard::win_impl::char_to_key_target(k))
-                        .collect();
-                    keyboard::win_impl::press_chord(&targets, 34);
-                } else if let Some(&single_ch) = event.keys.first() {
-                    if let Some(target) = keyboard::win_impl::char_to_key_target(single_ch) {
-                        keyboard::win_impl::press_single_key(target, 32);
-                    }
-                }
+            // Cumulative deadline anchored to pass_origin (zero per-note rounding drift)
+            let next_offset_ms = if idx < range_end && idx + 1 < total {
+                offsets_ms[idx + 1]
+            } else {
+                offsets_ms[idx] + (event.delay_after_ms as f64)
+            };
+            let mut next_note_deadline =
+                pass_origin + Duration::from_secs_f64((next_offset_ms / speed) / 1000.0);
+
+            let now_after_tick = Instant::now();
+            if next_note_deadline + Duration::from_millis(50) < now_after_tick {
+                let lag = now_after_tick.duration_since(next_note_deadline);
+                pass_origin += lag;
+                next_note_deadline = now_after_tick;
             }
 
-            // Delay after note adjusted by speed
-            let delay_ms = ((event.delay_after_ms as f64) / speed).round() as u64;
-            let safe_delay = delay_ms.max(20);
+            // Crisp 40ms hardware scan-code tap with 20ms mixed-chord SHIFT gap (matches roblox.rs)
+            let gap_ms = ((event.delay_after_ms as f64) / speed).max(5.0);
+            let hold_ms = 40.0_f64.min(gap_ms * 0.7).max(5.0);
 
-            // Sleep in small 10ms slices so ESC or Pause responds immediately
-            let slice_ms = 10;
-            let slices = safe_delay / slice_ms;
-            let remainder = safe_delay % slice_ms;
+            #[cfg(windows)]
+            let active_targets: Vec<keyboard::win_impl::KeyTarget> = event
+                .keys
+                .iter()
+                .filter_map(|&k| keyboard::win_impl::char_to_key_target(k))
+                .collect();
+
+            #[cfg(windows)]
+            let (mut shifted_pending, shift_deadline, mut keys_released, key_up_deadline) =
+                if !active_targets.is_empty() {
+                    let has_plain = active_targets.iter().any(|t| !t.shift);
+                    let has_shifted = active_targets.iter().any(|t| t.shift);
+                    if has_plain && has_shifted {
+                        keyboard::win_impl::press_plain_down(&active_targets);
+                        let shift_gap = 20.0_f64.min(gap_ms * 0.3);
+                        let s_deadline =
+                            now_after_tick + Duration::from_secs_f64(shift_gap / 1000.0);
+                        let up_deadline =
+                            s_deadline + Duration::from_secs_f64(hold_ms / 1000.0);
+                        (true, s_deadline, false, up_deadline)
+                    } else {
+                        keyboard::win_impl::press_targets_down(&active_targets);
+                        let up_deadline =
+                            now_after_tick + Duration::from_secs_f64(hold_ms / 1000.0);
+                        (false, now_after_tick, false, up_deadline)
+                    }
+                } else {
+                    (false, now_after_tick, true, now_after_tick)
+                };
+
+            #[cfg(not(windows))]
+            let (mut shifted_pending, shift_deadline, mut keys_released, key_up_deadline) =
+                (false, now_after_tick, true, now_after_tick);
 
             let mut was_paused_in_delay = false;
-            for _ in 0..slices {
+
+            loop {
+                let now = Instant::now();
+
+                #[cfg(windows)]
+                if shifted_pending && now >= shift_deadline {
+                    keyboard::win_impl::press_shifted_down(&active_targets);
+                    shifted_pending = false;
+                }
+
+                #[cfg(windows)]
+                if !keys_released && !shifted_pending && now >= key_up_deadline {
+                    keyboard::win_impl::release_targets_up(&active_targets);
+                    keys_released = true;
+                }
+
                 if !IS_PLAYING.load(Ordering::SeqCst) {
+                    #[cfg(windows)]
+                    if !keys_released {
+                        keyboard::win_impl::release_targets_up(&active_targets);
+                    }
                     completed = false;
                     break;
                 }
 
-                // Check if user paused mid-delay
+                #[cfg(windows)]
+                if keyboard::win_impl::is_esc_pressed() {
+                    if !keys_released {
+                        keyboard::win_impl::release_targets_up(&active_targets);
+                    }
+                    IS_PLAYING.store(false, Ordering::SeqCst);
+                    IS_PAUSED.store(false, Ordering::SeqCst);
+                    completed = false;
+                    break;
+                }
+
                 if IS_PAUSED.load(Ordering::SeqCst) {
+                    #[cfg(windows)]
+                    if !keys_released {
+                        keyboard::win_impl::release_targets_up(&active_targets);
+                    }
                     was_paused_in_delay = true;
-                    // Current note was already pressed, advance position to next note
+
                     if idx + 1 < total {
                         idx += 1;
                         let _ = app.emit("playback-tick", TickPayload {
                             current_index: idx,
                             total_events: total,
                             note_display: events[idx].display.clone(),
+                            hold_ms: events[idx].hold_ms.map(|h| ((h as f64) / speed).round().max(40.0) as u64),
                         });
                     }
 
@@ -333,6 +438,7 @@ fn start_playback(
                                 current_index: idx,
                                 total_events: total,
                                 note_display: events[idx].display.clone(),
+                                hold_ms: events[idx].hold_ms.map(|h| ((h as f64) / speed).round().max(40.0) as u64),
                             });
                         }
 
@@ -343,19 +449,35 @@ fn start_playback(
                             completed = false;
                             break;
                         }
-                        sleep(Duration::from_millis(20));
+                        sleep(Duration::from_millis(15));
                     }
-                    break; // Exit slice loop immediately on resume so the target note starts promptly
-                }
-
-                #[cfg(windows)]
-                if keyboard::win_impl::is_esc_pressed() {
-                    IS_PLAYING.store(false, Ordering::SeqCst);
-                    IS_PAUSED.store(false, Ordering::SeqCst);
-                    completed = false;
+                    pass_origin =
+                        Instant::now() - Duration::from_secs_f64((offsets_ms[idx] / speed) / 1000.0);
                     break;
                 }
-                sleep(Duration::from_millis(slice_ms));
+
+                if now >= next_note_deadline {
+                    #[cfg(windows)]
+                    if !keys_released {
+                        keyboard::win_impl::release_targets_up(&active_targets);
+                    }
+                    break;
+                }
+
+                let mut next_wakeup = next_note_deadline;
+                if shifted_pending && shift_deadline < next_wakeup {
+                    next_wakeup = shift_deadline;
+                } else if !keys_released && key_up_deadline < next_wakeup {
+                    next_wakeup = key_up_deadline;
+                }
+
+                if let Some(left) = next_wakeup.checked_duration_since(now) {
+                    if left > Duration::from_millis(2) {
+                        sleep((left - Duration::from_millis(2)).min(Duration::from_millis(20)));
+                    } else {
+                        std::hint::spin_loop();
+                    }
+                }
             }
 
             if !completed || !IS_PLAYING.load(Ordering::SeqCst) {
@@ -363,10 +485,12 @@ fn start_playback(
             }
 
             if !was_paused_in_delay {
-                if remainder > 0 {
-                    sleep(Duration::from_millis(remainder));
-                }
                 idx += 1;
+                if idx > range_end && should_loop {
+                    idx = start_idx;
+                    pass_origin = next_note_deadline
+                        - Duration::from_secs_f64((offsets_ms[idx] / speed) / 1000.0);
+                }
             }
         }
 

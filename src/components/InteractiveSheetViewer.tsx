@@ -17,6 +17,8 @@ import {
   Pencil,
   Music2,
   Download,
+  Repeat,
+  X,
 } from "lucide-react";
 import { PianoSheet, PlaybackState } from "../lib/types";
 import { pianoSynth } from "../lib/piano-synth";
@@ -35,6 +37,8 @@ import {
   ActionIcon,
   Paper,
   Kbd,
+  Slider,
+  Tooltip,
 } from "@mantine/core";
 
 interface InteractiveSheetViewerProps {
@@ -56,6 +60,10 @@ interface InteractiveSheetViewerProps {
   onToggleAudioMute?: () => void;
   pianoSettings: PianoSettings;
   onUpdatePianoSettings: (partial: Partial<PianoSettings>) => void;
+  sectionRange?: { start: number; end: number } | null;
+  onChangeSectionRange?: (range: { start: number; end: number } | null) => void;
+  isLooped?: boolean;
+  onToggleLoop?: () => void;
 }
 
 interface SheetToken {
@@ -78,10 +86,11 @@ interface NotationLineProps {
   lineData: SheetLineData;
   activeEventIndex: number;
   startIndex: number;
+  sectionRange?: { start: number; end: number } | null;
   isPlaying: boolean;
   isInteractive: boolean;
   onLineSelect: (lineNum: string) => void;
-  onNoteClick: (token: SheetToken) => void;
+  onNoteClick: (token: SheetToken, e: React.MouseEvent) => void;
   activeTokenRef: React.RefObject<HTMLSpanElement | null>;
 }
 
@@ -90,6 +99,7 @@ const NotationLine = React.memo<NotationLineProps>(
     lineData,
     activeEventIndex,
     startIndex,
+    sectionRange,
     isPlaying,
     isInteractive,
     onLineSelect,
@@ -128,13 +138,21 @@ const NotationLine = React.memo<NotationLineProps>(
             const isCurrentActive = token.eventIndex === activeEventIndex;
             const isPassed = token.eventIndex < activeEventIndex;
             const isStartPoint = !isPlaying && token.eventIndex === startIndex;
+            const isInSection =
+              sectionRange !== undefined &&
+              sectionRange !== null &&
+              token.eventIndex >= sectionRange.start &&
+              token.eventIndex <= sectionRange.end;
+            const isChordToken = token.text.startsWith("[") || token.text.startsWith("{");
 
             return (
               <span
                 key={tokIdx}
                 ref={isCurrentActive ? activeTokenRef : null}
-                onClick={() => onNoteClick(token)}
+                onClick={(e) => onNoteClick(token, e)}
                 className={`notation-token playable-token ${
+                  isChordToken ? "token-chord" : ""
+                } ${isInSection ? "token-in-section" : ""} ${
                   isCurrentActive
                     ? "token-active"
                     : isPassed
@@ -145,7 +163,7 @@ const NotationLine = React.memo<NotationLineProps>(
                 } ${isInteractive ? "cursor-pointer" : ""}`}
                 title={
                   !isPlaying
-                    ? `Klik untuk mulai autoplay dari not [${token.text}]`
+                    ? `Klik untuk mulai dari [${token.text}] • Shift+Klik untuk atur akhir Section`
                     : undefined
                 }
               >
@@ -164,6 +182,7 @@ const NotationLine = React.memo<NotationLineProps>(
       prev.isPlaying !== next.isPlaying ||
       prev.isInteractive !== next.isInteractive ||
       prev.startIndex !== next.startIndex ||
+      prev.sectionRange !== next.sectionRange ||
       prev.lineData !== next.lineData
     ) {
       return false;
@@ -212,6 +231,10 @@ export const InteractiveSheetViewer: React.FC<InteractiveSheetViewerProps> = ({
   onToggleAudioMute,
   pianoSettings,
   onUpdatePianoSettings,
+  sectionRange = null,
+  onChangeSectionRange,
+  isLooped = false,
+  onToggleLoop,
 }) => {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -222,12 +245,18 @@ export const InteractiveSheetViewer: React.FC<InteractiveSheetViewerProps> = ({
   const effectiveMuted = isAudioMuted !== undefined ? isAudioMuted : localSoundMuted;
   const toggleSound = onToggleAudioMute || (() => setLocalSoundMuted(!localSoundMuted));
 
-  // Sync mute state with piano synth
+  // Sync mute & sustain state with piano synth (audio triggers imperatively in App scheduler)
   useEffect(() => {
     pianoSynth.isMuted = effectiveMuted;
-  }, [effectiveMuted]);
+    if (!effectiveMuted || pianoSettings.showVirtualPiano) {
+      pianoSynth.preloadSamples();
+    }
+  }, [effectiveMuted, pianoSettings.showVirtualPiano]);
 
-  // When paused or stopped, kill any active audio immediately
+  useEffect(() => {
+    pianoSynth.setSustain(pianoSettings.sustain);
+  }, [pianoSettings.sustain]);
+
   useEffect(() => {
     if (playbackState.isPaused || !playbackState.isPlaying) {
       pianoSynth.stopAll();
@@ -235,19 +264,6 @@ export const InteractiveSheetViewer: React.FC<InteractiveSheetViewerProps> = ({
       pianoSynth.resumeAudio();
     }
   }, [playbackState.isPaused, playbackState.isPlaying]);
-
-  // Internal Web Audio playback if unmuted and actively playing
-  useEffect(() => {
-    if (!effectiveMuted && playbackState.isPlaying && !playbackState.isPaused && playbackState.currentNoteDisplay) {
-      const display = playbackState.currentNoteDisplay;
-      if (display.startsWith("[") && display.endsWith("]")) {
-        const keys = display.slice(1, -1).split("");
-        pianoSynth.playChord(keys, 0.45);
-      } else {
-        pianoSynth.playNote(display, 0.45);
-      }
-    }
-  }, [effectiveMuted, playbackState.currentIndex, playbackState.isPlaying, playbackState.isPaused, playbackState.currentNoteDisplay]);
 
   // Parse lines and tokens with mapped event indices and line numbers
   const { linesWithTokens, totalPlayableEvents, lineToFirstEventMap } = useMemo(() => {
@@ -463,16 +479,30 @@ export const InteractiveSheetViewer: React.FC<InteractiveSheetViewerProps> = ({
   };
 
   const handleNoteClick = useCallback(
-    (token: SheetToken) => {
+    (token: SheetToken, e: React.MouseEvent) => {
       if (!isInteractive || token.eventIndex === undefined) return;
       playSoundPreview(token.text);
+
+      if (e.shiftKey && onChangeSectionRange) {
+        const anchor = sectionRange?.start ?? startIndex;
+        const start = Math.min(anchor, token.eventIndex);
+        const end = Math.max(anchor, token.eventIndex);
+        onChangeSectionRange({ start, end });
+        if (onSeekNote) {
+          onSeekNote(start);
+        } else {
+          setStartIndex(start);
+        }
+        return;
+      }
+
       if (onSeekNote) {
         onSeekNote(token.eventIndex, token.text);
       } else {
         setStartIndex(token.eventIndex);
       }
     },
-    [isInteractive, onSeekNote, setStartIndex]
+    [isInteractive, onSeekNote, setStartIndex, onChangeSectionRange, sectionRange, startIndex]
   );
 
   const handleResetStart = () => {
@@ -539,12 +569,14 @@ export const InteractiveSheetViewer: React.FC<InteractiveSheetViewerProps> = ({
                   size="sm"
                 >
                   {pianoSettings.transpose !== 0
-                    ? `TRANSPOSE ${pianoSettings.transpose > 0 ? `+${pianoSettings.transpose}` : pianoSettings.transpose}`
+                    ? `TRANSPOSE ${pianoSettings.transpose > 0 ? `+${pianoSettings.transpose}` : pianoSettings.transpose} • SendInput`
                     : "TRANSPOSE 0"}
                 </Badge>
               </Group>
               <Text size="xs" c="dimmed">
-                {sheet.artist} • <span style={{ color: "#e8a55a" }}>★ 4.9</span> • {sheet.bpm} BPM • {totalPlayableEvents} Notasi
+                {sheet.artist} • <span style={{ color: "#e8a55a" }}>★ 4.9</span> •{" "}
+                {sheet.midiTimingsMs?.length ? "Irama Asli MIDI" : `${sheet.bpm} BPM`} •{" "}
+                {totalPlayableEvents} Notasi
               </Text>
             </Box>
           </Group>
@@ -744,6 +776,7 @@ export const InteractiveSheetViewer: React.FC<InteractiveSheetViewerProps> = ({
               lineData={lineData}
               activeEventIndex={currentActiveIndex}
               startIndex={startIndex}
+              sectionRange={sectionRange}
               isPlaying={playbackState.isPlaying}
               isInteractive={isInteractive}
               onLineSelect={handleLineSelect}
@@ -775,6 +808,62 @@ export const InteractiveSheetViewer: React.FC<InteractiveSheetViewerProps> = ({
             >
               Sustain: {pianoSettings.sustain ? "On" : "Off"}
             </Button>
+
+            {onChangeSectionRange && (
+              <Tooltip label="Klik not awal lalu Shift+Klik not akhir untuk memilih Section" withArrow>
+                <Badge
+                  size="lg"
+                  radius="md"
+                  variant={sectionRange ? "light" : "outline"}
+                  color={sectionRange ? "coral" : "gray"}
+                  style={{ cursor: "default", textTransform: "none", fontWeight: 600 }}
+                  rightSection={
+                    sectionRange ? (
+                      <ActionIcon
+                        size="xs"
+                        variant="transparent"
+                        color="coral"
+                        onClick={() => onChangeSectionRange(null)}
+                        aria-label="Hapus section"
+                      >
+                        <X size={12} />
+                      </ActionIcon>
+                    ) : undefined
+                  }
+                >
+                  Section: {sectionRange ? `${sectionRange.start + 1}–${sectionRange.end + 1}` : "All"}
+                </Badge>
+              </Tooltip>
+            )}
+
+            {onToggleLoop && (
+              <Button
+                variant={isLooped ? "filled" : "default"}
+                color="coral"
+                size="xs"
+                leftSection={<Repeat size={13} />}
+                onClick={onToggleLoop}
+              >
+                Loop
+              </Button>
+            )}
+
+            <Group gap={6} align="center">
+              <Text size="xs" c="zinc.4">
+                Volume
+              </Text>
+              <Slider
+                value={Math.round((pianoSettings.volume ?? 1) * 100)}
+                onChange={(val) => onUpdatePianoSettings({ volume: val / 100 })}
+                min={0}
+                max={100}
+                step={2}
+                size="xs"
+                color="coral"
+                style={{ width: 82 }}
+                aria-label="Volume"
+              />
+            </Group>
 
             <Group gap={4}>
               <Text size="xs" c="zinc.4">

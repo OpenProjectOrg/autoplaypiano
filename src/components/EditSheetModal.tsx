@@ -67,9 +67,16 @@ export const EditSheetModal: React.FC<EditSheetModalProps> = ({
   }, [sheet, opened]);
 
   // Real-time analysis with the new BPM
-  const parseResult = content.trim() ? parseSheetLocally(content, bpm) : null;
+  const isContentUnchanged = sheet ? content.trim() === sheet.content.trim() : false;
+  const activeMidiTimings = isContentUnchanged ? sheet?.midiTimingsMs : undefined;
+  const activeMidiHold = isContentUnchanged ? sheet?.midiHoldMs : undefined;
+  const activeMidiBaseBpm = isContentUnchanged ? sheet?.midiBaseBpm : undefined;
+  const isMidiNative = Boolean(activeMidiTimings && activeMidiTimings.length > 0);
+  const parseResult = content.trim()
+    ? parseSheetLocally(content, bpm, activeMidiTimings, activeMidiBaseBpm, 0, activeMidiHold)
+    : null;
   const chordCount = parseResult?.events.filter((e) => e.is_chord).length || 0;
-  const durationSec = parseResult?.estimated_duration_sec || 0;
+  const durationSec = Math.round(parseResult?.estimated_duration_sec || 0);
   const durationMin = Math.floor(durationSec / 60);
   const durationRemSec = durationSec % 60;
   const durationFormatted = `${durationMin}m ${durationRemSec < 10 ? "0" : ""}${durationRemSec}s`;
@@ -100,6 +107,9 @@ export const EditSheetModal: React.FC<EditSheetModalProps> = ({
         difficulty,
         bpm: Number(bpm) || 120,
         content: content.trim(),
+        midiTimingsMs: activeMidiTimings,
+        midiHoldMs: activeMidiHold,
+        midiBaseBpm: activeMidiBaseBpm,
       };
 
       await onSave(updated);
@@ -196,7 +206,7 @@ export const EditSheetModal: React.FC<EditSheetModalProps> = ({
                   {t("editModal.tempoDifficultyTitle")}
                 </Text>
                 <Badge color="coral" variant="filled" size="sm">
-                  {bpm} BPM
+                  {isMidiNative ? "Asli MIDI" : `${bpm} BPM`}
                 </Badge>
               </Group>
 
@@ -213,6 +223,16 @@ export const EditSheetModal: React.FC<EditSheetModalProps> = ({
                   style={{ maxWidth: 220 }}
                 />
 
+                {isMidiNative ? (
+                  <Paper p="xs" radius="md" style={{ backgroundColor: "var(--surface-soft)", flex: 1 }}>
+                    <Text size="xs" fw={600} c="var(--ink)">
+                      Irama Mengikuti MIDI Asli (MuseScore)
+                    </Text>
+                    <Text size="11px" c="dimmed">
+                      Tempo dan panjang tiap not mengikuti file MIDI secara langsung. Gunakan kontrol Speed (0.75x–1.5x) di player bila ingin latihan lebih pelan.
+                    </Text>
+                  </Paper>
+                ) : (
                 <Box style={{ flex: 1 }}>
                   <Group justify="space-between" mb={4}>
                     <Text size="xs" fw={500} c="var(--body)">
@@ -268,6 +288,7 @@ export const EditSheetModal: React.FC<EditSheetModalProps> = ({
                     ))}
                   </Group>
                 </Box>
+                )}
               </Group>
             </Stack>
           </Paper>

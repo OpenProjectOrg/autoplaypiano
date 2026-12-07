@@ -107,7 +107,7 @@ export const id = {
     featuredBadge: "LAGU UTAMA",
     featuredDefaultDesc: "Dilengkapi notasi keyboard presisi dan timing otomatis PlayPianoSheets.",
     exportCollection: "Ekspor Koleksi (.json)",
-    importCollection: "Impor Koleksi (.json / .txt)",
+    importCollection: "Impor (.json / .txt / .mid)",
     downloadTxt: "Unduh Partitur (.txt)",
   },
 
@@ -131,10 +131,34 @@ export const id = {
   exportImport: {
     exportSingleTxt: "Unduh Berkas (.txt)",
     exportCollectionJson: "Ekspor Koleksi (.json)",
-    importButton: "Impor Partitur (.txt / .json)",
+    importButton: "Impor Partitur (.txt / .json / .mid)",
     importSuccessMsg: "Berhasil mengimpor {count} partitur ke koleksi Anda!",
     importErrorTitle: "Gagal Mengimpor Partitur",
     communityShareTip: "Bagikan berkas partitur ini ke komunitas Roblox atau teman Anda secara bebas.",
+  },
+
+  // MIDI Import Modal
+  midiImport: {
+    modalTitle: "Impor File MIDI (.mid)",
+    modalSubtitle: "Durasi, sheet notasi, dan irama/speed sudah dihitung otomatis dari MIDI",
+    autoDetectedBadge: "Irama MIDI Presisi Aktif",
+    titleLabel: "Nama Lagu *",
+    titlePlaceholder: "Masukkan nama lagu...",
+    levelLabel: "Level Kesulitan *",
+    artistLabel: "Artis / Penggubah (Opsional)",
+    suggestedLevelHint: "Saran level otomatis: {level}",
+    autoDuration: "Durasi Otomatis",
+    autoTempo: "Irama / Speed",
+    autoNotes: "Total Nada & Akord",
+    sheetPreview: "Preview Sheet Virtual Piano (Otomatis)",
+    tracksLabel: "Pilih Track MIDI ({count} track terdeteksi)",
+    arrangementLabel: "Gaya Aransemen",
+    modeFull: "Lengkap",
+    modeBalanced: "Seimbang (Max 2)",
+    modeMelody: "Melodi (Easy)",
+    saveOnly: "Simpan ke Library",
+    saveAndPlay: "Simpan & Mainkan",
+    uploaderMidiNotice: "MIDI \"{name}\" dimuat! Durasi ({duration}), irama asli MuseScore, dan sheet notasi sudah otomatis. Silakan isi/konfirmasi Nama Lagu dan Level.",
   },
 
   // Uploader

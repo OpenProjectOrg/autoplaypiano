@@ -1,7 +1,14 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import { Upload, Download, FileText, CheckCircle, AlertCircle, Play, Trash2, Plus, Minus, Music, Sparkles, Pencil, RotateCcw } from "lucide-react";
 import { PianoSheet, Difficulty, UserProfile } from "../lib/types";
 import { parseSheetLocally } from "../lib/sheets-parser";
+import {
+  parseMidiDocument,
+  convertMidiDocument,
+  ParsedMidiDocument,
+  MidiSimplifyMode,
+  formatDurationSeconds,
+} from "../lib/midi-parser";
 import { useTranslation } from "../i18n";
 import { exportSheetAsTxt, exportLibraryAsJson, parseImportedFileContent } from "../lib/sheet-export-import";
 import {
@@ -22,6 +29,8 @@ import {
   ActionIcon,
   Tooltip,
   FileButton,
+  Checkbox,
+  SegmentedControl,
 } from "@mantine/core";
 
 interface SheetUploaderProps {
@@ -51,8 +60,54 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
   const [difficulty, setDifficulty] = useState<Difficulty>("Normal");
   const [bpm, setBpm] = useState<number>(120);
   const [content, setContent] = useState("");
+  const [midiTimingsMs, setMidiTimingsMs] = useState<number[] | undefined>(undefined);
+  const [midiHoldMs, setMidiHoldMs] = useState<number[] | undefined>(undefined);
+  const [midiBaseBpm, setMidiBaseBpm] = useState<number | undefined>(undefined);
+  const [loadedMidiDoc, setLoadedMidiDoc] = useState<ParsedMidiDocument | null>(null);
+  const [loadedMidiName, setLoadedMidiName] = useState<string>("");
+  const [selectedMidiTracks, setSelectedMidiTracks] = useState<number[]>([]);
+  const [midiSimplifyMode, setMidiSimplifyMode] = useState<MidiSimplifyMode>("full");
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+
+  const resetMidiDocState = () => {
+    setLoadedMidiDoc(null);
+    setLoadedMidiName("");
+    setSelectedMidiTracks([]);
+    setMidiSimplifyMode("full");
+  };
+
+  const applyMidiConversion = (
+    doc: ParsedMidiDocument,
+    fileName: string,
+    trackIndices: number[],
+    mode: MidiSimplifyMode,
+    updateTitleAndArtist: boolean
+  ) => {
+    const midi = convertMidiDocument(doc, fileName, {
+      selectedTrackIndices: trackIndices,
+      simplifyMode: mode,
+    });
+    if (updateTitleAndArtist) {
+      setTitle(midi.suggestedTitle);
+      setArtist(midi.suggestedArtist);
+    }
+    setDifficulty(midi.suggestedDifficulty);
+    setBpm(midi.bpm);
+    setContent(midi.content);
+    setMidiTimingsMs(midi.midiTimingsMs);
+    setMidiHoldMs(midi.midiHoldMs);
+    setMidiBaseBpm(midi.midiBaseBpm);
+    setStatusMessage({
+      type: "success",
+      text: t("midiImport.uploaderMidiNotice", {
+        name: fileName,
+        duration: formatDurationSeconds(midi.durationSec),
+        bpm: midi.bpm,
+      }),
+    });
+  };
 
   const handleStartEdit = (sheet: PianoSheet) => {
     setEditingId(sheet.id);
@@ -61,6 +116,10 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
     setDifficulty(sheet.difficulty);
     setBpm(sheet.bpm);
     setContent(sheet.content);
+    setMidiTimingsMs(sheet.midiTimingsMs);
+    setMidiHoldMs(sheet.midiHoldMs);
+    setMidiBaseBpm(sheet.midiBaseBpm);
+    resetMidiDocState();
     setStatusMessage({
       type: "success",
       text: `Memuat "${sheet.title}" ke editor. Anda dapat menyesuaikan tempo BPM, judul, atau notasinya.`,
@@ -74,15 +133,45 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
     setBpm(120);
     setDifficulty("Normal");
     setContent("");
+    setMidiTimingsMs(undefined);
+    setMidiHoldMs(undefined);
+    setMidiBaseBpm(undefined);
+    resetMidiDocState();
     setStatusMessage(null);
   };
 
   // Realtime parse analysis
-  const parseResult = content.trim() ? parseSheetLocally(content, bpm) : null;
+  const parseResult = content.trim()
+    ? parseSheetLocally(content, bpm, midiTimingsMs, midiBaseBpm, 0, midiHoldMs)
+    : null;
   const chordCount = parseResult?.events.filter((e) => e.is_chord).length || 0;
 
-  const handleFileChange = (file: File | null) => {
+  const handleFileChange = async (file: File | null) => {
     if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith(".mid") || lowerName.endsWith(".midi")) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const doc = parseMidiDocument(buffer);
+        const allTracks = doc.tracks.map((tr) => tr.trackIndex);
+        setLoadedMidiDoc(doc);
+        setLoadedMidiName(file.name);
+        setSelectedMidiTracks(allTracks);
+        setMidiSimplifyMode("full");
+        applyMidiConversion(doc, file.name, allTracks, "full", true);
+        setTimeout(() => {
+          titleInputRef.current?.focus();
+          titleInputRef.current?.select();
+        }, 50);
+      } catch (err) {
+        setStatusMessage({
+          type: "error",
+          text: err instanceof Error ? err.message : `Gagal memproses MIDI "${file.name}"`,
+        });
+      }
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = async (event) => {
@@ -115,6 +204,10 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
       setBpm(single.bpm);
       setDifficulty(single.difficulty);
       setContent(single.content);
+      setMidiTimingsMs(single.midiTimingsMs);
+      setMidiHoldMs(single.midiHoldMs);
+      setMidiBaseBpm(single.midiBaseBpm);
+      resetMidiDocState();
       setStatusMessage({
         type: "success",
         text: `Partitur "${single.title}" (${single.bpm} BPM) berhasil dimuat ke formulir editor!`,
@@ -146,12 +239,20 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
         content: content.trim(),
         isPremium: false,
         description: `Custom sheet diupload oleh ${user?.name || "pengguna"}`,
+        ...(midiTimingsMs && midiTimingsMs.length > 0
+          ? {
+              tags: ["MIDI Import"],
+              midiTimingsMs,
+              midiHoldMs,
+              midiBaseBpm: midiBaseBpm || Number(bpm) || 120,
+            }
+          : {}),
       });
 
       setStatusMessage({
         type: "success",
         text: editingId
-          ? `Perubahan pada partitur "${title}" (Tempo ${bpm} BPM) berhasil diperbarui!`
+          ? `Perubahan pada partitur "${title}" berhasil diperbarui!`
           : `Sheet "${title}" berhasil disimpan ke koleksi Anda!`,
       });
 
@@ -160,6 +261,10 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
       setTitle("");
       setArtist("");
       setContent("");
+      setMidiTimingsMs(undefined);
+      setMidiHoldMs(undefined);
+      setMidiBaseBpm(undefined);
+      resetMidiDocState();
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : "Gagal menyimpan sheet";
       setStatusMessage({ type: "error", text: errMsg });
@@ -169,6 +274,10 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
   };
 
   const handleLoadSample = () => {
+    setMidiTimingsMs(undefined);
+    setMidiHoldMs(undefined);
+    setMidiBaseBpm(undefined);
+    resetMidiDocState();
     setTitle("Golden Hour (Sample Fast Arpeggios)");
     setArtist("JVKE");
     setBpm(130);
@@ -236,6 +345,7 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
               <Stack gap="sm">
                 <Group grow>
                   <TextInput
+                    ref={titleInputRef}
                     label="Judul Lagu *"
                     placeholder="Contoh: Golden Hour"
                     value={title}
@@ -262,42 +372,60 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
                     ]}
                   />
 
-                  <Box>
-                    <Group justify="space-between" mb={4}>
-                      <Text size="sm" fw={500}>
-                        {t("uploader.tempoBpm", { bpm })}
-                      </Text>
-                      <Group gap={4}>
-                        <ActionIcon
-                          size="xs"
-                          variant="default"
-                          onClick={() => setBpm((b) => Math.max(40, b - 5))}
-                        >
-                          <Minus size={12} />
-                        </ActionIcon>
-                        <ActionIcon
-                          size="xs"
-                          variant="default"
-                          onClick={() => setBpm((b) => Math.min(240, b + 5))}
-                        >
-                          <Plus size={12} />
-                        </ActionIcon>
+                  {midiTimingsMs && midiTimingsMs.length > 0 ? (
+                    <Paper p="xs" radius="md" withBorder style={{ backgroundColor: "var(--surface-soft)" }}>
+                      <Group justify="space-between" align="center">
+                        <Box>
+                          <Text size="xs" fw={600} c="var(--ink)">
+                            Irama Mengikuti MIDI Asli
+                          </Text>
+                          <Text size="10px" c="dimmed">
+                            Timing mengikuti MuseScore tanpa perlu atur BPM
+                          </Text>
+                        </Box>
+                        <Badge color="teal" variant="light" size="sm">
+                          MuseScore Sync
+                        </Badge>
                       </Group>
-                    </Group>
-                    <Slider
-                      value={bpm}
-                      onChange={setBpm}
-                      min={40}
-                      max={240}
-                      step={5}
-                      color="coral"
-                      size="sm"
-                    />
-                  </Box>
+                    </Paper>
+                  ) : (
+                    <Box>
+                      <Group justify="space-between" mb={4}>
+                        <Text size="sm" fw={500}>
+                          {t("uploader.tempoBpm", { bpm })}
+                        </Text>
+                        <Group gap={4}>
+                          <ActionIcon
+                            size="xs"
+                            variant="default"
+                            onClick={() => setBpm((b) => Math.max(40, b - 5))}
+                          >
+                            <Minus size={12} />
+                          </ActionIcon>
+                          <ActionIcon
+                            size="xs"
+                            variant="default"
+                            onClick={() => setBpm((b) => Math.min(240, b + 5))}
+                          >
+                            <Plus size={12} />
+                          </ActionIcon>
+                        </Group>
+                      </Group>
+                      <Slider
+                        value={bpm}
+                        onChange={setBpm}
+                        min={40}
+                        max={240}
+                        step={5}
+                        color="coral"
+                        size="sm"
+                      />
+                    </Box>
+                  )}
                 </Group>
 
                 {/* File Upload Button */}
-                <FileButton onChange={handleFileChange} accept=".txt,.json">
+                <FileButton onChange={handleFileChange} accept=".txt,.json,.mid,.midi">
                   {(props) => (
                     <Button
                       {...props}
@@ -318,6 +446,73 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
                   )}
                 </FileButton>
 
+                {loadedMidiDoc && (
+                  <Paper p="sm" radius="md" withBorder style={{ backgroundColor: "var(--surface-soft)" }}>
+                    <Stack gap="xs">
+                      <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+                        <Text size="xs" fw={600} c="var(--ink)">
+                          {t("midiImport.arrangementLabel")}
+                        </Text>
+                        <SegmentedControl
+                          size="xs"
+                          color="coral"
+                          value={midiSimplifyMode}
+                          onChange={(val) => {
+                            const nextMode = (val as MidiSimplifyMode) || "full";
+                            setMidiSimplifyMode(nextMode);
+                            applyMidiConversion(
+                              loadedMidiDoc,
+                              loadedMidiName,
+                              selectedMidiTracks,
+                              nextMode,
+                              false
+                            );
+                          }}
+                          data={[
+                            { label: t("midiImport.modeFull"), value: "full" },
+                            { label: t("midiImport.modeBalanced"), value: "balanced" },
+                            { label: t("midiImport.modeMelody"), value: "melody" },
+                          ]}
+                        />
+                      </Group>
+
+                      {loadedMidiDoc.tracks.length > 1 && (
+                        <Box>
+                          <Text size="11px" c="dimmed" mb={6}>
+                            {t("midiImport.tracksLabel", { count: loadedMidiDoc.tracks.length })}
+                          </Text>
+                          <Group gap="sm" wrap="wrap">
+                            {loadedMidiDoc.tracks.map((tr) => (
+                              <Checkbox
+                                key={tr.trackIndex}
+                                size="xs"
+                                color="coral"
+                                checked={selectedMidiTracks.includes(tr.trackIndex)}
+                                onChange={() => {
+                                  const nextTracks = selectedMidiTracks.includes(tr.trackIndex)
+                                    ? selectedMidiTracks.length <= 1
+                                      ? selectedMidiTracks
+                                      : selectedMidiTracks.filter((id) => id !== tr.trackIndex)
+                                    : [...selectedMidiTracks, tr.trackIndex].sort((a, b) => a - b);
+                                  setSelectedMidiTracks(nextTracks);
+                                  applyMidiConversion(
+                                    loadedMidiDoc,
+                                    loadedMidiName,
+                                    nextTracks,
+                                    midiSimplifyMode,
+                                    false
+                                  );
+                                }}
+                                label={`${tr.name} (${tr.noteCount} nada • ${tr.minNoteName}–${tr.maxNoteName})`}
+                              />
+                            ))}
+                          </Group>
+                        </Box>
+                      )}
+                    </Stack>
+                  </Paper>
+                )}
+
                 {/* Notation Textarea */}
                 <Textarea
                   label={t("uploader.notationLabel")}
@@ -327,7 +522,14 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
                   maxRows={14}
                   autosize
                   value={content}
-                  onChange={(e) => setContent(e.currentTarget.value)}
+                  onChange={(e) => {
+                    setContent(e.currentTarget.value);
+                    if (midiTimingsMs) {
+                      setMidiTimingsMs(undefined);
+                      setMidiHoldMs(undefined);
+                      setMidiBaseBpm(undefined);
+                    }
+                  }}
                   styles={{
                     input: {
                       fontFamily: "var(--font-mono)",
@@ -362,7 +564,7 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
                       </Box>
                       <Box ta="center">
                         <Text fw={700} size="sm" c="coral.6">
-                          {parseResult.estimated_duration_sec}s
+                          {formatDurationSeconds(parseResult.estimated_duration_sec)}
                         </Text>
                         <Text size="10px" c="dimmed">
                           Estimasi Durasi
@@ -370,7 +572,7 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
                       </Box>
                       <Box ta="center">
                         <Badge color="teal" size="xs">
-                          Siap
+                          {midiTimingsMs ? "MIDI Presisi" : "Siap"}
                         </Badge>
                         <Text size="10px" c="dimmed">
                           Status
@@ -405,6 +607,9 @@ export const SheetUploader: React.FC<SheetUploaderProps> = ({
                           bpm,
                           content,
                           isPremium: false,
+                          midiTimingsMs,
+                          midiHoldMs,
+                          midiBaseBpm,
                         };
                         onSelectSheet(tempSheet);
                         onStartPlay(tempSheet);

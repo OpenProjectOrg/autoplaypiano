@@ -10,6 +10,7 @@ export interface PianoSettings {
   speedMultiplier: number;
   countdownSec: number;
   isAudioMuted: boolean;
+  volume: number;
 }
 
 export const DEFAULT_PIANO_SETTINGS: PianoSettings = {
@@ -22,6 +23,7 @@ export const DEFAULT_PIANO_SETTINGS: PianoSettings = {
   speedMultiplier: 1.0,
   countdownSec: 3,
   isAudioMuted: true,
+  volume: 1.0,
 };
 
 const LOCAL_STORAGE_SETTINGS_KEY = "autopiano_piano_settings";
@@ -39,12 +41,15 @@ export function loadPianoSettings(): PianoSettings {
       merged.transpose = Math.max(-12, Math.min(12, Number(merged.transpose) || 0));
       merged.speedMultiplier = Number(merged.speedMultiplier) || 1.0;
       merged.countdownSec = Number(merged.countdownSec) ?? 3;
+      merged.volume =
+        merged.volume !== undefined ? Math.max(0, Math.min(1, Number(merged.volume))) : 1.0;
 
       // Sync with audio engine
       pianoSynth.transpose = merged.transpose;
-      pianoSynth.sustain = merged.sustain;
+      pianoSynth.setSustain(merged.sustain);
       pianoSynth.preset = merged.preset;
       pianoSynth.isMuted = merged.isAudioMuted;
+      pianoSynth.setVolume(merged.volume);
 
       return merged;
     }
@@ -54,9 +59,10 @@ export function loadPianoSettings(): PianoSettings {
 
   // Fallback to default
   pianoSynth.transpose = DEFAULT_PIANO_SETTINGS.transpose;
-  pianoSynth.sustain = DEFAULT_PIANO_SETTINGS.sustain;
+  pianoSynth.setSustain(DEFAULT_PIANO_SETTINGS.sustain);
   pianoSynth.preset = DEFAULT_PIANO_SETTINGS.preset;
   pianoSynth.isMuted = DEFAULT_PIANO_SETTINGS.isAudioMuted;
+  pianoSynth.setVolume(DEFAULT_PIANO_SETTINGS.volume);
 
   return { ...DEFAULT_PIANO_SETTINGS };
 }
@@ -81,13 +87,17 @@ export function savePianoSettings(partial: Partial<PianoSettings>): PianoSetting
     pianoSynth.transpose = updated.transpose;
   }
   if (updated.sustain !== undefined) {
-    pianoSynth.sustain = Boolean(updated.sustain);
+    pianoSynth.setSustain(Boolean(updated.sustain));
   }
   if (updated.preset !== undefined) {
     pianoSynth.preset = updated.preset;
   }
   if (updated.isAudioMuted !== undefined) {
     pianoSynth.isMuted = Boolean(updated.isAudioMuted);
+  }
+  if (updated.volume !== undefined) {
+    updated.volume = Math.max(0, Math.min(1, Number(updated.volume)));
+    pianoSynth.setVolume(updated.volume);
   }
 
   try {
